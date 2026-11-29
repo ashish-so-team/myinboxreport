@@ -55,9 +55,24 @@ export function checked(body: string, fragment: string): boolean {
   return new RegExp(`^\\s*- \\[[xX]\\][^\\n]*${escaped}`, "im").test(body)
 }
 
+/**
+ * The text a reader sees: HTML comments removed until none is left, and an
+ * unclosed one removed to the end, as GitHub hides it. A footer hidden in a
+ * comment must not count as a review.
+ */
+export function withoutComments(text: string): string {
+  let previous: string
+  let current = text
+  do {
+    previous = current
+    current = current.replace(/<!--[\s\S]*?-->/g, "")
+  } while (current !== previous)
+  return current.replace(/<!--[\s\S]*$/, "")
+}
+
 /** The Reviews section, without HTML comments, up to the next heading the template owns. */
 export function reviewsSection(body: string): string {
-  const stripped = body.replace(/<!--[\s\S]*?-->/g, "")
+  const stripped = withoutComments(body)
   const start = stripped.search(/^## Reviews/m)
   if (start === -1) return ""
   const rest = stripped.slice(start)

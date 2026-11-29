@@ -8,6 +8,7 @@ import {
   privateTraces,
   reviewsSection,
   reviewVendors,
+  withoutComments,
   SENSITIVE,
   SENSITIVE_BOXES,
 } from "./process-check"
@@ -19,7 +20,10 @@ const template = readFileSync(
 
 const tick = (body: string, fragment: string) =>
   body.replace(
-    new RegExp(`^- \\[ \\](.*${fragment.replace(/[*]/g, "\\*")})`, "m"),
+    new RegExp(
+      `^- \\[ \\](.*${fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
+      "m"
+    ),
     "- [x]$1"
   )
 
@@ -128,6 +132,19 @@ test("a footer inside an HTML comment does not count", () => {
     footerLine("pi-kimi", "moonshot"),
   ])
   expect(reviewVendors(reviewsSection(body))).toEqual(["moonshot"])
+})
+
+test("a footer in an unclosed comment does not count", () => {
+  const body = sensitiveBody([
+    footerLine("pi-kimi", "moonshot"),
+    `<!-- never closed\n${footerLine("pi-muse", "meta")}`,
+  ])
+  expect(reviewVendors(reviewsSection(body))).toEqual(["moonshot"])
+})
+
+test("stripping comments leaves no comment opener behind", () => {
+  expect(withoutComments("a<<!-- x -->!-- b -->c")).not.toContain("<!--")
+  expect(withoutComments("a<!-- x -->b")).toBe("ab")
 })
 
 test("an unticked sensitive box is named", () => {
