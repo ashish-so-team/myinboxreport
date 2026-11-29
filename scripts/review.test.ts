@@ -5,6 +5,8 @@ import {
   errorFromPiJson,
   footer,
   invocationFor,
+  promptOnlyContext,
+  reportFromFxJson,
   secretFiles,
   withoutFooters,
   pairProblems,
@@ -17,7 +19,7 @@ const names = Object.keys(reviewers)
 
 test("every reviewer names a CLI, a vendor and a model", () => {
   for (const [name, r] of Object.entries(reviewers)) {
-    expect(r.cli, name).toMatch(/^(pi|opencode)$/)
+    expect(r.cli, name).toMatch(/^(pi|opencode|fx)$/)
     expect(r.vendor.length, name).toBeGreaterThan(0)
     expect(r.model.length, name).toBeGreaterThan(0)
   }
@@ -165,4 +167,45 @@ test("secrets and mail lying in the tree are found, wherever they sit", () => {
     "data/mail.sqlite",
     "credentials.json",
   ])
+})
+
+test("fx asks before every action, saves nothing, and is given no tree", () => {
+  const inv = invocationFor(reviewers["fx-kimi"], "moonshotai/kimi-k3", "P")
+  expect(inv.cmd).toEqual([
+    "fx",
+    "ask",
+    "--ask",
+    "--no-save",
+    "--json",
+    "--model",
+    "moonshotai/kimi-k3",
+  ])
+  expect(inv.cmd).not.toContain("--full-access")
+  expect(inv.cmd).not.toContain("--auto")
+  expect(inv.stdin).toBe(true)
+  expect(inv.promptOnly).toBe(true)
+})
+
+test("fx's JSON yields the final response only", () => {
+  expect(
+    reportFromFxJson(
+      JSON.stringify({ output: "thinking… # Review", final_output: "# Review" })
+    )
+  ).toBe("# Review")
+  expect(reportFromFxJson("not json")).toBe("")
+})
+
+test("a prompt-only review carries the rules, the diff and every changed file", () => {
+  const text = promptOnlyContext({
+    rules: [{ path: "AGENTS.md", text: "rules" }],
+    diff: "+added",
+    files: [
+      { path: "a.ts", text: "const a = 1" },
+      { path: "gone.ts", text: undefined },
+    ],
+  })
+  expect(text).toContain('<file path="AGENTS.md">\nrules\n</file>')
+  expect(text).toContain("+added")
+  expect(text).toContain('<file path="a.ts">\nconst a = 1\n</file>')
+  expect(text).toContain('<file path="gone.ts" deleted />')
 })

@@ -8,14 +8,19 @@
  * See .agents/skills/external-review.
  */
 
-export type Cli = "pi" | "opencode"
+/**
+ * `pi` and `opencode` read the repository through read-only tools. `fx` has
+ * no read-only mode, so it is never given the repository: the runner puts
+ * the diff and the files in the prompt and runs it from an empty folder.
+ */
+export type Cli = "pi" | "opencode" | "fx"
 
 export type Vendor = "anthropic" | "meta" | "moonshot" | "deepseek"
 
 export type Reviewer = {
   cli: Cli
   vendor: Vendor
-  /** In the form the CLI expects: pi's `provider/model`, `opencode models`. */
+  /** In the form the CLI expects: pi's `provider/model`, `opencode models`, `fx models`. */
   model: string
   note?: string
 }
@@ -39,6 +44,18 @@ export const reviewers = {
     cli: "pi",
     vendor: "deepseek",
     model: "openrouter/deepseek/deepseek-v4.1-flash",
+  },
+  "fx-kimi": {
+    cli: "fx",
+    vendor: "moonshot",
+    model: "moonshotai/kimi-k3",
+    note: "Through fx's own gateway credits rather than OpenRouter. Prompt-only: fx sees the diff, never the tree.",
+  },
+  "fx-muse": {
+    cli: "fx",
+    vendor: "meta",
+    model: "meta/muse-spark-1.3-contributor",
+    note: "Through fx's own gateway credits. Prompt-only, like fx-kimi.",
   },
   "opencode-muse": {
     cli: "opencode",

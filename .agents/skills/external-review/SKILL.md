@@ -33,25 +33,28 @@ commit: it is cheaper to change a plan than code.
 They live in [`scripts/review.config.ts`](../../../scripts/review.config.ts),
 typed, never in the runner:
 
-| Name            | Model                                | Vendor   |
-| --------------- | ------------------------------------ | -------- |
-| `pi-muse`       | Muse Spark 1.3, contributor tier     | Meta     |
-| `pi-kimi`       | Kimi K3                              | Moonshot |
-| `pi-deepseek`   | DeepSeek V4.1 Flash                  | DeepSeek |
-| `opencode-muse` | Muse Spark 1.3, opencode's free tier | Meta     |
+| Name            | Model                                        | Vendor   |
+| --------------- | -------------------------------------------- | -------- |
+| `pi-muse`       | Muse Spark 1.3, contributor tier             | Meta     |
+| `pi-kimi`       | Kimi K3                                      | Moonshot |
+| `pi-deepseek`   | DeepSeek V4.1 Flash                          | DeepSeek |
+| `fx-kimi`       | Kimi K3, through fx                          | Moonshot |
+| `fx-muse`       | Muse Spark 1.3, contributor tier, through fx | Meta     |
+| `opencode-muse` | Muse Spark 1.3, opencode's free tier         | Meta     |
 
 The default pair for a sensitive PR is `pi-muse` and `pi-kimi`; an ordinary
 PR's one review is `pi-muse`. `bun scripts/review.ts --pair sensitive`
 checks the pair, and `bun test scripts` checks every entry. Edit the file
 as models change.
 
-The `pi` entries go through OpenRouter and need `OPENROUTER_API_KEY` in the
-environment. `opencode-muse` needs no account. Each CLI runs read-only:
+The `pi` entries go through OpenRouter. The `fx` entries use fx's own
+gateway credits, which helps when OpenRouter's are spent. `opencode-muse` needs no account. Each CLI runs read-only:
 
-| CLI        | Runs as                                                                                                                                                                                               |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pi`       | `pi -p --no-session --tools read,grep,find,ls --no-mcp --no-extensions`: no shell, since a shell can write whatever the prompt says, and no MCP server or extension, which `--tools` alone would keep |
-| `opencode` | `opencode run --agent plan`; the runner refuses to start if no `plan` agent is configured                                                                                                             |
+| CLI        | Runs as                                                                                                                                                                                                                                                                 |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pi`       | `pi -p --no-session --tools read,grep,find,ls --no-mcp --no-extensions`: no shell, since a shell can write whatever the prompt says, and no MCP server or extension, which `--tools` alone would keep                                                                   |
+| `opencode` | `opencode run --agent plan`; the runner refuses to start if no `plan` agent is configured                                                                                                                                                                               |
+| `fx`       | `fx ask --ask --no-save --json`, from an empty folder, with the rules, the diff and the changed files in the prompt. fx has no read-only mode, so it is never given the tree, and `--ask` with no terminal approves nothing. A diff too large for one prompt is refused |
 
 What a reviewer reads goes to its model's provider. Here that is this
 repository's own code, which is public. The runner refuses to start while a

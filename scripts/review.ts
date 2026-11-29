@@ -13,7 +13,8 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
@@ -47,14 +48,21 @@ export function pairProblems(names: readonly string[]): string[] {
 export type Invocation = {
   cmd: string[]
   /** How the report is recovered from what the CLI prints. */
-  output: "pi-json" | "opencode-json"
+  output: "pi-json" | "opencode-json" | "fx-json"
+  /** The prompt goes on stdin rather than as an argument. */
+  stdin?: boolean
+  /** Runs from an empty folder and is given the code in the prompt, never the tree. */
+  promptOnly?: boolean
 }
 
 /**
  * How each CLI runs a review read-only. Nothing here may grant a write: pi
  * gets file-reading tools and no shell (a shell is a write tool whatever the
- * prompt says), and no MCP server or extension, which `--tools` alone keeps, and opencode runs its `plan` agent, which `main` checks
- * exists before running.
+ * prompt says), and no MCP server or extension, which `--tools` alone
+ * keeps; opencode runs its `plan` agent, which `main` checks exists before
+ * running. fx has no read-only mode, so it gets no tree to read: it runs in
+ * `--ask` mode (with no terminal, nothing that asks is approved) from an
+ * empty folder, with the diff and the files in the prompt.
  */
 export function invocationFor(
   reviewer: Reviewer,
@@ -96,7 +104,58 @@ export function invocationFor(
         ],
         output: "opencode-json",
       }
+    case "fx":
+      return {
+        cmd: ["fx", "ask", "--ask", "--no-save", "--json", "--model", model],
+        output: "fx-json",
+        stdin: true,
+        promptOnly: true,
+      }
   }
+}
+
+/** fx `--json`: the completed final response only. */
+export function reportFromFxJson(stdout: string): string {
+  try {
+    const result = JSON.parse(stdout) as { final_output?: string }
+    return result.final_output ?? ""
+  } catch {
+    return ""
+  }
+}
+
+/** The most a prompt-only review may carry; past it, use a reviewer that reads the tree. */
+export const PROMPT_ONLY_LIMIT = 600_000
+
+/**
+ * What a prompt-only reviewer is given in place of the tree: the rules,
+ * the diff, and every changed file as it is at the head.
+ */
+export function promptOnlyContext(parts: {
+  rules: { path: string; text: string }[]
+  diff: string
+  files: { path: string; text: string | undefined }[]
+}): string {
+  const block = (path: string, text: string) =>
+    `<file path="${path}">\n${text}\n</file>`
+  return [
+    "You have no tools and no repository. Everything you may read is below. Do not ask to run anything.",
+    "",
+    "## The rules",
+    ...parts.rules.map((r) => block(r.path, r.text)),
+    "",
+    "## The diff",
+    "```diff",
+    parts.diff,
+    "```",
+    "",
+    "## The changed files at the head",
+    ...parts.files.map((f) =>
+      f.text === undefined
+        ? `<file path="${f.path}" deleted />`
+        : block(f.path, f.text)
+    ),
+  ].join("\n")
 }
 
 /** A line in a model's report that imitates the runner's footer. Only the runner writes one. */
@@ -340,7 +399,42 @@ function main() {
     ".reviews",
     `${branch.replace(/\//g, "-")}-${name}-${stamp}.md`
   )
-  const { cmd, output } = invocationFor(reviewer, model, prompt)
+  let { cmd, output, stdin, promptOnly } = invocationFor(
+    reviewer,
+    model,
+    prompt
+  )
+  let fullPrompt = prompt
+  if (promptOnly) {
+    const show = (path: string) => {
+      try {
+        return git(root, "show", `${head}:${path}`)
+      } catch {
+        return undefined
+      }
+    }
+    fullPrompt = [
+      prompt.replace(
+        "You are an adversarial reviewer for the repository in the current directory.",
+        "You are an adversarial reviewer. The repository is not on disk for you; its rules, the diff and the changed files follow the checklist."
+      ),
+      "",
+      promptOnlyContext({
+        rules: ["AGENTS.md", "docs/architecture.md"].flatMap((path) => {
+          const text = show(path)
+          return text === undefined ? [] : [{ path, text }]
+        }),
+        diff: git(root, "diff", range),
+        files: files.map((path) => ({ path, text: show(path) })),
+      }),
+    ].join("\n")
+    if (fullPrompt.length > PROMPT_ONLY_LIMIT) {
+      console.error(
+        `✖ the diff and files come to ${fullPrompt.length} characters, over ${PROMPT_ONLY_LIMIT}; use a reviewer that reads the tree (pi or opencode), or split the PR`
+      )
+      process.exit(2)
+    }
+  }
 
   if (flag("--dry-run")) {
     console.log(
@@ -367,10 +461,13 @@ function main() {
   console.error(
     `review: ${name} (${reviewer.vendor}, ${model}) on ${range} → ${out}`
   )
+  /** A prompt-only reviewer starts in an empty folder, away from the tree. */
+  const cwd = promptOnly ? mkdtempSync(join(tmpdir(), "review-")) : root
   const result = spawnSync(cmd[0]!, cmd.slice(1), {
-    cwd: root,
+    cwd,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "inherit"],
+    input: stdin ? fullPrompt : undefined,
+    stdio: [stdin ? "pipe" : "ignore", "pipe", "inherit"],
     maxBuffer: 64 * 1024 * 1024,
   })
   const failure =
@@ -386,7 +483,9 @@ function main() {
   const report = withoutFooters(
     output === "pi-json"
       ? reportFromPiJson(result.stdout)
-      : reportFromOpencodeJson(result.stdout)
+      : output === "fx-json"
+        ? reportFromFxJson(result.stdout)
+        : reportFromOpencodeJson(result.stdout)
   )
   /** A reviewer that said nothing is a failed review, never a clean one. */
   if (report.trim().length < 200) {
