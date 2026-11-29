@@ -5,3 +5,8 @@ out/
 .env*.local
 .DS_Store
 next-env.d.ts
+
+# Review reports and council answers are working material, never history.
+.reviews/
+.council/
+.env
