@@ -20,4 +20,9 @@ jobs:
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run test
+      # The repository's own tooling: the review runner, the PR gate, the
+      # egress check.
+      - run: bun test scripts
+      # Mail goes only where the person sent it (AGENTS.md, rule 5).
+      - run: bun run egress:check
       - run: bun run build

@@ -1,0 +1,115 @@
+import { expect, test } from "bun:test"
+
+import { builder, defaults, reviewers } from "./review.config"
+import {
+  footer,
+  invocationFor,
+  pairProblems,
+  reportFromOpencodeJson,
+  reportFromPiJson,
+} from "./review"
+import { reviewVendors } from "./process-check"
+
+const names = Object.keys(reviewers)
+
+test("every reviewer names a CLI, a vendor and a model", () => {
+  for (const [name, r] of Object.entries(reviewers)) {
+    expect(r.cli, name).toMatch(/^(pi|opencode)$/)
+    expect(r.vendor.length, name).toBeGreaterThan(0)
+    expect(r.model.length, name).toBeGreaterThan(0)
+  }
+})
+
+test("the default pairs exist, span two vendors and leave out the builder", () => {
+  for (const [kind, pair] of Object.entries(defaults)) {
+    for (const n of pair) expect(names, kind).toContain(n)
+    expect(pairProblems(pair), kind).toEqual([])
+  }
+  expect(defaults.sensitive).toHaveLength(2)
+})
+
+test("two reviewers from one vendor are refused", () => {
+  expect(pairProblems(["pi-muse", "opencode-muse"])).toEqual([
+    "reviewers share a vendor (meta, meta); pick two makers",
+  ])
+})
+
+test("no configured reviewer is the builder's vendor", () => {
+  for (const r of Object.values(reviewers)) expect(r.vendor).not.toBe(builder)
+})
+
+test("an unknown reviewer is named, not crashed on", () => {
+  expect(pairProblems(["nope"])).toEqual(['unknown reviewer "nope"'])
+})
+
+test("pi gets file-reading tools and no shell", () => {
+  const { cmd } = invocationFor(reviewers["pi-kimi"], "m", "PROMPT")
+  const tools = cmd[cmd.indexOf("--tools") + 1]
+  expect(tools).toBe("read,grep,find,ls")
+  expect(tools).not.toContain("bash")
+  expect(cmd).toContain("--no-session")
+  expect(cmd.at(-1)).toBe("PROMPT")
+})
+
+test("opencode always runs the plan agent", () => {
+  const { cmd } = invocationFor(reviewers["opencode-muse"], "m", "PROMPT")
+  expect(cmd.slice(0, 4)).toEqual(["opencode", "run", "--agent", "plan"])
+})
+
+test("a --model override replaces the configured model", () => {
+  const { cmd } = invocationFor(reviewers["pi-deepseek"], "openrouter/x/y", "P")
+  expect(cmd).toContain("openrouter/x/y")
+  expect(cmd).not.toContain(reviewers["pi-deepseek"].model)
+})
+
+test("pi's JSON stream yields the final assistant text, thinking left out", () => {
+  const stream = [
+    JSON.stringify({
+      type: "turn_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "draft" }],
+      },
+    }),
+    JSON.stringify({
+      type: "agent_end",
+      messages: [
+        { role: "user", content: [{ type: "text", text: "prompt" }] },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "hmm" },
+            { type: "text", text: "# Review" },
+            { type: "text", text: "\nclean" },
+          ],
+        },
+      ],
+    }),
+    "not json",
+  ].join("\n")
+  expect(reportFromPiJson(stream)).toBe("# Review\nclean")
+})
+
+test("opencode's JSON stream yields the text parts, never the tool trace", () => {
+  const stream = [
+    JSON.stringify({ type: "tool", part: { type: "tool", text: "git diff" } }),
+    JSON.stringify({
+      type: "text",
+      part: { type: "text", text: "# Review\n" },
+    }),
+    JSON.stringify({ type: "text", part: { type: "text", text: "clean" } }),
+  ].join("\n")
+  expect(reportFromOpencodeJson(stream)).toBe("# Review\nclean")
+})
+
+test("the footer the runner writes is the one process-check counts", () => {
+  const line = footer({
+    name: "pi-kimi",
+    vendor: "moonshot",
+    model: "openrouter/moonshotai/kimi-k3",
+    base: "a".repeat(40),
+    head: "b".repeat(40),
+    stamp: "20261129T120000Z",
+  })
+  expect(reviewVendors(line)).toEqual(["moonshot"])
+})

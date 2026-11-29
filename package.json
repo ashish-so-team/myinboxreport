@@ -12,7 +12,11 @@
     "lint": "bun --filter '*' lint",
     "typecheck": "bun --filter '*' typecheck",
     "test": "bun --filter '*' test",
-    "format": "prettier --write \"**/*.{ts,tsx,css,json,md}\""
+    "format": "prettier --write \"**/*.{ts,tsx,css,json,md}\"",
+    "test:scripts": "bun test scripts",
+    "egress:check": "bun scripts/egress-check.ts",
+    "process:check": "bun scripts/process-check.ts",
+    "review": "bun scripts/review.ts"
   },
   "devDependencies": {
     "prettier": "^3.8.3",
