@@ -81,3 +81,19 @@ test("next/script is refused", () => {
     "imports next/script; no third-party script runs on a page that holds mail",
   ])
 })
+
+test("a remote module, an off-origin form and a CSS url are refused", () => {
+  expect(
+    sourceProblems('await import("https://cdn.example/m.js")').length
+  ).toBe(1)
+  expect(
+    sourceProblems('<form action="https://collect.example/" method="post">')
+      .length
+  ).toBe(1)
+  expect(
+    sourceProblems(".x { background: url(https://pixel.example/p.gif) }")
+  ).toEqual([
+    "a stylesheet loads https://pixel.example/p.gif from another origin",
+  ])
+  expect(sourceProblems('.x { background: url("/local.svg") }')).toEqual([])
+})

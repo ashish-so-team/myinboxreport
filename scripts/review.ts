@@ -53,7 +53,7 @@ export type Invocation = {
 /**
  * How each CLI runs a review read-only. Nothing here may grant a write: pi
  * gets file-reading tools and no shell (a shell is a write tool whatever the
- * prompt says), and opencode runs its `plan` agent, which `main` checks
+ * prompt says), and no MCP server or extension, which `--tools` alone keeps, and opencode runs its `plan` agent, which `main` checks
  * exists before running.
  */
 export function invocationFor(
@@ -72,6 +72,9 @@ export function invocationFor(
           "json",
           "--tools",
           "read,grep,find,ls",
+          /** `--tools` keeps MCP and extension tools unless told otherwise. */
+          "--no-mcp",
+          "--no-extensions",
           "--model",
           model,
           prompt,
@@ -94,6 +97,33 @@ export function invocationFor(
         output: "opencode-json",
       }
   }
+}
+
+/** A line in a model's report that imitates the runner's footer. Only the runner writes one. */
+export function withoutFooters(report: string): string {
+  return report.replace(/^\s*reviewer:.*$/gim, "").trimEnd()
+}
+
+/** pi `--mode json`: the error a run stopped on, so a 402 is named rather than hidden. */
+export function errorFromPiJson(stdout: string): string | undefined {
+  let error: string | undefined
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue
+    try {
+      const event = JSON.parse(line) as {
+        stopReason?: string
+        errorMessage?: string
+        message?: { stopReason?: string; errorMessage?: string }
+        messages?: { stopReason?: string; errorMessage?: string }[]
+      }
+      for (const m of [event, event.message, ...(event.messages ?? [])]) {
+        if (m?.stopReason === "error" && m.errorMessage) error = m.errorMessage
+      }
+    } catch {
+      /** Not an event line. */
+    }
+  }
+  return error
 }
 
 /** pi `--mode json`: the final assistant message's text, thinking left out. */
@@ -160,6 +190,18 @@ export function footer(f: {
   return `reviewer: ${f.name} · ${f.vendor} · ${f.model} · base ${f.base} · head ${f.head} · ${f.stamp}`
 }
 
+/** Files that look like secrets or a person's mail, wherever they sit in the tree. */
+export function secretFiles(paths: readonly string[]): string[] {
+  return paths.filter(
+    (p) =>
+      !/(^|\/)node_modules\//.test(p) &&
+      /(^|\/)(\.env(\..*)?|[^/]*\.(pem|key|p12|pfx|sqlite3?|db|mbox|eml)|credentials[^/]*\.json|id_(rsa|ed25519)[^/]*)$/i.test(
+        p
+      ) &&
+      !/(^|\/)\.env\.example$/i.test(p)
+  )
+}
+
 function git(root: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim()
 }
@@ -221,6 +263,30 @@ function main() {
    * commit under review: a dirty tree would have it read one thing while
    * the diff says another.
    */
+  /**
+   * The reviewer can read any file under the root and sends what it reads
+   * to its provider, so a secret lying in the tree, tracked or not, stops
+   * the run. No flag overrides this: move the file out first.
+   */
+  const secrets = secretFiles(
+    git(root, "ls-files", "--others", "--cached", "--exclude-standard")
+      .split("\n")
+      .concat(
+        git(
+          root,
+          "ls-files",
+          "--others",
+          "--ignored",
+          "--exclude-standard"
+        ).split("\n")
+      )
+  )
+  if (secrets.length > 0) {
+    console.error(
+      `✖ the reviewer would read and send these to its provider; move them out of the repository first:\n    ${secrets.join("\n    ")}`
+    )
+    process.exit(2)
+  }
   const dirty = git(root, "status", "--porcelain", "--untracked-files=no")
   if (dirty && !flag("--allow-dirty")) {
     console.error(
@@ -307,14 +373,21 @@ function main() {
     stdio: ["ignore", "pipe", "inherit"],
     maxBuffer: 64 * 1024 * 1024,
   })
+  const failure =
+    output === "pi-json" ? errorFromPiJson(result.stdout) : undefined
+  if (failure) {
+    console.error(`✖ ${name} stopped on an error: ${failure}`)
+    process.exit(1)
+  }
   if (result.status !== 0) {
     console.error(`${name} exited ${result.status}`)
     process.exit(result.status ?? 1)
   }
-  const report =
+  const report = withoutFooters(
     output === "pi-json"
       ? reportFromPiJson(result.stdout)
       : reportFromOpencodeJson(result.stdout)
+  )
   /** A reviewer that said nothing is a failed review, never a clean one. */
   if (report.trim().length < 200) {
     console.error(

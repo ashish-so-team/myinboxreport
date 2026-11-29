@@ -62,11 +62,12 @@ is sent is logged by the model's provider and may be used for training.
 
 The members are the reviewers in `scripts/review.config.ts`, one per
 vendor: Muse (Meta), Kimi (Moonshot) and DeepSeek. None of them shares the
-builder's family. Run them in parallel with no shell and nothing to read but
-the brief, which is the whole input:
+builder's family. Run them in parallel with no tools at all, since the brief
+is the whole input and a member that can read files could send the tree to
+its provider:
 
 ```bash
-pi -p --no-session --tools read --model <model from review.config.ts> "$(cat .council/<slug>-call1.md)"
+pi -p --no-session --no-tools --no-mcp --no-extensions --model <model from review.config.ts> "$(cat .council/<slug>-call1.md)"
 ```
 
 If a member cannot run (no credits, no CLI), name it in the summary and do
@@ -123,4 +124,4 @@ are kept.
 ## Cost
 
 Six calls in all, each a few thousand tokens in and a short answer out, on
-small models with no shell.
+small models with no tools.

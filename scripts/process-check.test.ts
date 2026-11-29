@@ -27,8 +27,10 @@ const tick = (body: string, fragment: string) =>
     "- [x]$1"
   )
 
+const HEAD = "b".repeat(40)
+
 const footerLine = (name: string, vendor: string) =>
-  `reviewer: ${name} · ${vendor} · some/model · base aaa · head bbb · 20261129T120000Z`
+  `reviewer: ${name} · ${vendor} · some/model · base ${"a".repeat(40)} · head ${HEAD} · 20261129T120000Z`
 
 function sensitiveBody(reviews: string[]): string {
   let body = tick(template, "**sensitive**")
@@ -63,17 +65,18 @@ test("the sensitive paths named in AGENTS.md are the ones the gate reads", () =>
     "wrangler.jsonc",
     ".github/workflows/ci.yml",
     "scripts/egress-check.ts",
+    "scripts/review.config.ts",
+    ".agents/skills/adversarial-review/SKILL.md",
+    ".github/pull_request_template.md",
+    "AGENTS.md",
+    "docs/architecture.md",
   ]) {
     expect(
       SENSITIVE.some((r) => r.test(p)),
       p
     ).toBe(true)
   }
-  for (const p of [
-    "apps/web/app/page.tsx",
-    "docs/architecture.md",
-    "README.md",
-  ])
+  for (const p of ["apps/web/app/page.tsx", "README.md", "docs/other.md"])
     expect(
       SENSITIVE.some((r) => r.test(p)),
       p
@@ -178,4 +181,45 @@ test("links and trailers into a private workspace are refused", () => {
   expect(
     privateTraces("fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
   ).toEqual([])
+})
+
+test("a footer whose head is not a commit of this PR does not count", () => {
+  const body = sensitiveBody([
+    footerLine("pi-muse", "meta"),
+    footerLine("pi-kimi", "moonshot"),
+  ])
+  const problems = evaluate(body, ["packages/core/x.ts"], () => false)
+  expect(problems.some((p) => p.includes("not a commit of this PR"))).toBe(true)
+  expect(problems.some((p) => p.includes("two reviews from two vendors"))).toBe(
+    true
+  )
+})
+
+test("a footer with a shortened head does not count", () => {
+  const body = sensitiveBody([
+    "reviewer: pi · meta · muse-spark · base c28d5b5b397e · head 0f7e796c138d · 20261129T000000Z",
+    footerLine("pi-kimi", "moonshot"),
+  ])
+  expect(
+    evaluate(body, ["packages/core/x.ts"]).some((p) =>
+      p.includes("no full head commit")
+    )
+  ).toBe(true)
+})
+
+test("local paths, share links and tracker links are refused", () => {
+  for (const text of [
+    "wip on /Users/someone/projects/x",
+    "copied from ~/notes/plan.md",
+    "see https://claude.ai/share/abc",
+    "tracked in https://linear.app/team/issue/X-1",
+    "https://example.atlassian.net/browse/X-1",
+  ])
+    expect(privateTraces(text).length, text).toBe(1)
+  expect(privateTraces("the path apps/web/public/_headers")).toEqual([])
+})
+
+test("a stylesheet change counts as a screen change", () => {
+  const body = tick(template, "**ordinary**")
+  expect(evaluate(body, ["apps/web/app/globals.css"])[0]).toContain("mocked up")
 })

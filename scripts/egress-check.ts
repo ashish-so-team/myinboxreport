@@ -77,9 +77,9 @@ export function cspProblems(policy: string): string[] {
 }
 
 const REQUEST =
-  /\b(?:fetch|sendBeacon|importScripts|new\s+(?:WebSocket|EventSource|Worker|SharedWorker)|\.open)\s*\(\s*(?:["'`][A-Z]+["'`]\s*,\s*)?["'`]((?:https?|wss?):\/\/[^"'`\s]+)/g
+  /\b(?:fetch|sendBeacon|importScripts|import|new\s+(?:WebSocket|EventSource|Worker|SharedWorker)|\.open)\s*\(\s*(?:["'`][A-Z]+["'`]\s*,\s*)?["'`]((?:https?|wss?):\/\/[^"'`\s]+)/g
 const ELEMENT =
-  /<(script|link|img|iframe|source|video|audio|embed|object)\b[^>]*?\b(?:src|href|data|srcSet)\s*=\s*\{?\s*["'`]((?:https?:)?\/\/[^"'`\s]+)/gi
+  /<(script|link|img|iframe|source|video|audio|embed|object|form)\b[^>]*?\b(?:src|href|data|srcSet|action)\s*=\s*\{?\s*["'`]((?:https?:)?\/\/[^"'`\s]+)/gi
 
 /** What one source file reaches outside the page's own origin, and is not allowed to. */
 export function sourceProblems(text: string): string[] {
@@ -99,6 +99,8 @@ export function sourceProblems(text: string): string[] {
       continue
     problems.push(`<${m[1]}> loads ${m[2]} from another origin`)
   }
+  for (const m of text.matchAll(/url\(\s*["']?((?:https?:)?\/\/[^"')\s]+)/gi))
+    problems.push(`a stylesheet loads ${m[1]} from another origin`)
   if (/from\s+["']next\/script["']/.test(text))
     problems.push(
       "imports next/script; no third-party script runs on a page that holds mail"
@@ -108,7 +110,7 @@ export function sourceProblems(text: string): string[] {
 
 const SOURCE_ROOTS = ["apps", "packages"]
 const SKIP = new Set(["node_modules", ".next", "out", "dist", ".turbo"])
-const CODE = /\.(ts|tsx|js|jsx|mjs|html)$/
+const CODE = /\.(ts|tsx|js|jsx|mjs|html|css)$/
 /** Tests carry hostile URLs on purpose. */
 const TEST = /\.test\.(ts|tsx)$/
 

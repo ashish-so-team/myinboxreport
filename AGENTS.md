@@ -34,14 +34,17 @@ bun run test:scripts && bun run egress:check
 ### Reviews
 
 A PR is **sensitive** when it touches any of these paths, and **ordinary**
-otherwise. The list is the one `scripts/process-check.ts` reads; keep the two
+otherwise. The last two rows are the rules themselves: the threat model,
+the checklist, the reviewers and the gate, so no ordinary PR can weaken
+them. The list is the one `scripts/process-check.ts` reads; keep the two
 identical.
 
 ```
 packages/core/        packages/source-*/    packages/store-*/
 packages/model-*/     apps/bridge/          apps/web/public/_headers
 apps/web/next.config.ts   wrangler.jsonc    .github/workflows/
-scripts/process-check.ts  scripts/egress-check.ts
+.github/pull_request_template.md   scripts/   .agents/
+AGENTS.md             docs/architecture.md
 ```
 
 - The PR template's class and checklist are filled in. The `Process` check

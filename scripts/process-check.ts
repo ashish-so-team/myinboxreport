@@ -20,7 +20,9 @@ import { builder } from "./review.config"
 
 /**
  * Everything that reads, stores or sends mail, a token or a key, decides
- * where a request may go, or runs the gate itself. Kept identical to the
+ * where a request may go, or defines what a review is: the threat model,
+ * the checklist, the reviewers, the template and the gate itself, so the
+ * rules cannot be weakened by an ordinary PR. Kept identical to the
  * list in AGENTS.md. A comment-only touch still counts: the gate reads
  * paths, and the PR argues the checklist rather than skips it.
  */
@@ -34,7 +36,11 @@ export const SENSITIVE: readonly RegExp[] = [
   /^apps\/web\/next\.config\.ts$/,
   /^wrangler\.jsonc$/,
   /^\.github\/workflows\//,
-  /^scripts\/(process-check|egress-check)\.ts$/,
+  /^\.github\/pull_request_template\.md$/,
+  /^scripts\//,
+  /^\.agents\//,
+  /^AGENTS\.md$/,
+  /^docs\/architecture\.md$/,
 ]
 
 /** The boxes a sensitive PR must tick, matched on a distinctive fragment of each. */
@@ -80,11 +86,21 @@ export function reviewsSection(body: string): string {
   return next === -1 ? rest : rest.slice(0, next + 3)
 }
 
-/** The vendor of every `reviewer:` footer (the line scripts/review.ts writes) in a section. */
-export function reviewVendors(section: string): string[] {
-  return [...section.matchAll(/^reviewer: \S+ · (\S+) · \S/gm)].map(
-    (m) => m[1]!
+/** Every `reviewer:` footer (the line scripts/review.ts writes) in a section. */
+export function reviewFooters(
+  section: string
+): { vendor: string; head?: string }[] {
+  return [...section.matchAll(/^reviewer: \S+ · (\S+) · \S[^\n]*$/gm)].map(
+    (m) => ({
+      vendor: m[1]!,
+      head: / · head ([0-9a-f]{40}) · /.exec(m[0])?.[1],
+    })
   )
+}
+
+/** The vendor of every footer in a section. */
+export function reviewVendors(section: string): string[] {
+  return reviewFooters(section).map((f) => f.vendor)
 }
 
 /**
@@ -104,6 +120,19 @@ export const PRIVATE_TRACES: readonly { pattern: RegExp; what: string }[] = [
   { pattern: /^Claude-Session:/im, what: "a Claude-Session trailer" },
   { pattern: /^_?Requested by\b/im, what: 'a "Requested by" line' },
   {
+    pattern: /https?:\/\/claude\.ai\/(?:share|chat|project)\/\S+/i,
+    what: "a claude.ai share or chat link",
+  },
+  {
+    pattern: /(?:^|[\s(`"'])(?:\/Users\/[^/\s]+|\/home\/[^/\s]+|~)\/\S/m,
+    what: "a local path",
+  },
+  {
+    pattern:
+      /https?:\/\/(?:linear\.app|[\w-]+\.atlassian\.net|app\.shortcut\.com)\/\S+/i,
+    what: "a task-tracker link",
+  },
+  {
     pattern: /https?:\/\/(?:www\.|app\.)?notion\.(?:so|com)\/\S+/i,
     what: "a Notion link",
   },
@@ -115,7 +144,17 @@ export function privateTraces(text: string): string[] {
   )
 }
 
-export function evaluate(body: string, files: readonly string[]): string[] {
+/**
+ * `isPrCommit` answers whether a footer's head is a commit of this PR, so a
+ * footer copied from another PR, or typed by hand with a made-up commit,
+ * counts for nothing. A review of an earlier commit of the same PR still
+ * counts: fixes after a review are re-verified, not re-reviewed.
+ */
+export function evaluate(
+  body: string,
+  files: readonly string[],
+  isPrCommit: (sha: string) => boolean = () => true
+): string[] {
   const problems: string[] = []
   const sensitive = files.filter((f) => SENSITIVE.some((p) => p.test(f)))
   const declaredSensitive = checked(body, "**sensitive**")
@@ -138,7 +177,16 @@ export function evaluate(body: string, files: readonly string[]): string[] {
       if (!checked(body, fragment))
         problems.push(`sensitive checklist box unticked: "${fragment}"`)
     }
-    const vendors = reviewVendors(reviewsSection(body))
+    const footers = reviewFooters(reviewsSection(body))
+    for (const f of footers) {
+      if (!f.head || !isPrCommit(f.head))
+        problems.push(
+          `a 'reviewer:' footer (${f.vendor}) names ${f.head ? `head ${f.head.slice(0, 12)}, which is not a commit of this PR` : "no full head commit"}; paste the line scripts/review.ts wrote for this PR`
+        )
+    }
+    const vendors = footers
+      .filter((f) => f.head && isPrCommit(f.head))
+      .map((f) => f.vendor)
     const others = new Set(vendors.filter((v) => v !== builder))
     if (others.size < 2) {
       problems.push(
@@ -147,7 +195,7 @@ export function evaluate(body: string, files: readonly string[]): string[] {
     }
   }
   const touchesScreen = files.some((f) =>
-    /^apps\/web\/(app|components)\/.*\.tsx$/.test(f)
+    /^apps\/web\/(app|components)\/.*\.(tsx|css)$/.test(f)
   )
   if (touchesScreen && !checked(body, "mocked up and approved")) {
     problems.push(
@@ -217,7 +265,11 @@ function main() {
     .map((m) => m.trim())
     .filter(Boolean)
 
-  const problems = evaluate(body, files)
+  /** A commit reachable from HEAD and not from the base: one of this PR's. */
+  const prCommits = new Set(
+    git("rev-list", `${base}..HEAD`).split("\n").filter(Boolean)
+  )
+  const problems = evaluate(body, files, (sha) => prCommits.has(sha))
   messages.forEach((message) => {
     for (const what of privateTraces(message)) {
       problems.push(

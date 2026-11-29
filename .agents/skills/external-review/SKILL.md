@@ -48,14 +48,16 @@ as models change.
 The `pi` entries go through OpenRouter and need `OPENROUTER_API_KEY` in the
 environment. `opencode-muse` needs no account. Each CLI runs read-only:
 
-| CLI        | Runs as                                                                                                    |
-| ---------- | ---------------------------------------------------------------------------------------------------------- |
-| `pi`       | `pi -p --no-session --tools read,grep,find,ls`: no shell, since a shell can write whatever the prompt says |
-| `opencode` | `opencode run --agent plan`; the runner refuses to start if no `plan` agent is configured                  |
+| CLI        | Runs as                                                                                                                                                                                               |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pi`       | `pi -p --no-session --tools read,grep,find,ls --no-mcp --no-extensions`: no shell, since a shell can write whatever the prompt says, and no MCP server or extension, which `--tools` alone would keep |
+| `opencode` | `opencode run --agent plan`; the runner refuses to start if no `plan` agent is configured                                                                                                             |
 
 What a reviewer reads goes to its model's provider. Here that is this
-repository's own code, which is public. Never point a reviewer at a real
-mailbox, a database file or a `.env`.
+repository's own code, which is public. The runner refuses to start while a
+file that looks like a secret or a person's mail (`.env*`, keys, `.mbox`,
+`.eml`, a database file) sits anywhere in the tree, tracked or not. Move it
+out first; no flag overrides this.
 
 ## How to run one
 
@@ -73,7 +75,10 @@ the revision the diff names (`--allow-dirty` overrides, and the PR says so).
 It builds the prompt from the checklist, runs the CLI, and writes the report
 with a one-line `reviewer: …` footer naming the vendor, the model and both
 commits to `.reviews/` (gitignored) and to stdout. A reviewer that returns
-almost nothing is a failed review, never a clean one.
+almost nothing, or stops on an error such as a 402 from OpenRouter, is a
+failed review, never a clean one, and the error is printed. A `reviewer:`
+line the model writes itself is removed: only the runner writes the footer,
+and `process-check` counts only a footer whose head is a commit of the PR.
 
 `--focus` adds one paragraph on where to read first in a large range. It
 narrows nothing: the checklist still runs over the whole diff.

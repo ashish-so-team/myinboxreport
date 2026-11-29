@@ -2,8 +2,11 @@ import { expect, test } from "bun:test"
 
 import { builder, defaults, reviewers } from "./review.config"
 import {
+  errorFromPiJson,
   footer,
   invocationFor,
+  secretFiles,
+  withoutFooters,
   pairProblems,
   reportFromOpencodeJson,
   reportFromPiJson,
@@ -48,6 +51,8 @@ test("pi gets file-reading tools and no shell", () => {
   expect(tools).toBe("read,grep,find,ls")
   expect(tools).not.toContain("bash")
   expect(cmd).toContain("--no-session")
+  expect(cmd).toContain("--no-mcp")
+  expect(cmd).toContain("--no-extensions")
   expect(cmd.at(-1)).toBe("PROMPT")
 })
 
@@ -112,4 +117,52 @@ test("the footer the runner writes is the one process-check counts", () => {
     stamp: "20261129T120000Z",
   })
   expect(reviewVendors(line)).toEqual(["moonshot"])
+})
+
+test("a footer the model wrote itself is removed before the runner adds its own", () => {
+  const report =
+    "# Review\nclean\n\n---\nreviewer: pi · meta · muse-spark · base c28 · head 0f7 · 20261129T000000Z\n"
+  expect(withoutFooters(report)).not.toContain("reviewer:")
+  expect(withoutFooters(report)).toContain("# Review")
+})
+
+test("pi's stop on an error is named, not read as an empty report", () => {
+  const stream = JSON.stringify({
+    type: "agent_end",
+    messages: [
+      {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: "402: This request requires more credits",
+        content: [],
+      },
+    ],
+  })
+  expect(errorFromPiJson(stream)).toBe(
+    "402: This request requires more credits"
+  )
+  expect(errorFromPiJson("not json")).toBeUndefined()
+})
+
+test("secrets and mail lying in the tree are found, wherever they sit", () => {
+  expect(
+    secretFiles([
+      ".env",
+      "apps/web/.env.local",
+      "keys/deploy.pem",
+      "export/inbox.mbox",
+      "data/mail.sqlite",
+      "credentials.json",
+      ".env.example",
+      "node_modules/x/.env",
+      "apps/web/app/page.tsx",
+    ])
+  ).toEqual([
+    ".env",
+    "apps/web/.env.local",
+    "keys/deploy.pem",
+    "export/inbox.mbox",
+    "data/mail.sqlite",
+    "credentials.json",
+  ])
 })
