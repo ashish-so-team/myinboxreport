@@ -1,0 +1,23 @@
+{
+  "name": "myinboxreport",
+  "version": "0.0.1",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "bun build src/main.ts --target=node --outfile=dist/myinboxreport.js",
+    "start": "bun run build && node dist/myinboxreport.js",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@myinboxreport/core": "workspace:*",
+    "@myinboxreport/source-imap": "workspace:*",
+    "@types/bun": "^1.3.11",
+    "@types/node": "^22",
+    "typescript": "^5"
+  }
+}

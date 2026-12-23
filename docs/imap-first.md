@@ -51,16 +51,16 @@ for permission before a public site may reach their own machine, and Safari
 has long refused such calls from a secure page. So the bridge serves the
 page as well, from `http://127.0.0.1`, and both problems disappear.
 myinboxreport.com stays the public site: what it is, a sample report, how
-to run it. *Rules out:* a relay we host. It would hold people's mail
+to run it. _Rules out:_ a relay we host. It would hold people's mail
 passwords, which rule 1 exists to prevent.
 
 **I2. The first version keeps nothing.** The password and the headers live
 in the program's memory. Closing it forgets both; the next run reads again.
-*Rules out for now:* saved passwords, history, incremental sync. They
+_Rules out for now:_ saved passwords, history, incremental sync. They
 arrive with the database (architecture D7), as their own change.
 
-**I3. Headers only.** It asks for the date, size, read flag and nine named
-headers of each message. It never asks for a body or an attachment, so it
+**I3. Headers only.** It asks for the date, size, read flag and ten named
+headers of each message (§4). It never asks for a body or an attachment, so it
 cannot leak one.
 
 **I4. It cannot change a mailbox.** Folders are opened with `EXAMINE`,
@@ -77,20 +77,21 @@ tested is what runs, and `npx` resolves nothing else at install time.
 
 ## 4. What is read, kept and sent
 
-| | |
-| --- | --- |
-| Read | From, To, Cc, Subject, Message-ID, In-Reply-To, References, List-Id, Auto-Submitted; plus arrival date, size and read flag |
-| Not read | bodies, attachments, Junk, Trash, Drafts |
-| Kept on disk | nothing |
-| Kept in memory | the password and the headers, until the program closes or the person presses Forget |
-| Sent | to the mail server the person named, and nowhere else |
+|                |                                                                                                                                              |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read           | From, To, Cc, Subject, Message-ID, In-Reply-To, References, List-Id, List-Unsubscribe, Auto-Submitted; plus arrival date, size and read flag |
+| Not read       | bodies, attachments, Junk, Trash, Drafts                                                                                                     |
+| Kept on disk   | nothing                                                                                                                                      |
+| Kept in memory | the password and the headers, until the program closes or the person presses Forget                                                          |
+| Sent           | the address and password, to that mail server and nowhere else                                                                               |
+| Looked up      | the address's domain in DNS, to find its mail server                                                                                         |
 
 ## 5. How the report counts
 
 - **Yours** is the address signed in with, plus every From address found in
   the Sent folder, so aliases count as you.
-- **Automated** mail has a `List-Id`, an `Auto-Submitted` other than `no`,
-  or a sender such as `no-reply@`. Everything else is a person.
+- **Automated** mail has a `List-Id` or `List-Unsubscribe`, an
+  `Auto-Submitted` other than `no`, or a sender such as `no-reply@`. Everything else is a person.
 - **A conversation** joins messages through `Message-ID`, `In-Reply-To` and
   `References`. Subjects are never used to join: two invoices with one
   subject are not one conversation.
@@ -106,13 +107,13 @@ tested is what runs, and `npx` resolves nothing else at install time.
 
 ### Hostile input
 
-| Field | Comes from | Reaches | Shape required | Test |
-| ----- | ---------- | ------- | -------------- | ---- |
-| Subject, names, addresses, ids | any sender | memory, screen | decoded, control and direction-changing characters removed, length capped | `normalise.test.ts` |
-| References chains | any sender | conversation joining | at most 50 ids a message; joining is iterative | `threads.test.ts`: a 20,000-message chain |
-| Rendered values | any sender | the page | written as text, never as HTML; no link or image made from mail | `page.test.ts` |
-| Server replies | the mail server | the program | a message without a usable date is listed as skipped, with the reason | `sync.test.ts` |
-| Requests to the local page | any site open in the browser | the password, the report | exact `Host`, same `Origin`, and a random key made at each start | `server.test.ts` |
+| Field                          | Comes from                   | Reaches                  | Shape required                                                                             | Test                                     |
+| ------------------------------ | ---------------------------- | ------------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| Subject, names, addresses, ids | any sender                   | memory, screen           | decoded, control and direction-changing characters removed, length capped                  | `normalise.test.ts`                      |
+| References chains              | any sender                   | conversation joining     | at most 50 ids a message; joining is iterative                                             | `report.test.ts`: a 20,000-message chain |
+| Rendered values                | any sender                   | the page                 | written as text, never as HTML; no link or image made from mail                            | `page.test.ts` (change 2)                |
+| Server replies                 | the mail server              | the program              | a message without a usable date, or that never came, is listed as skipped, with the reason | `read.test.ts`                           |
+| Requests to the local page     | any site open in the browser | the password, the report | exact `Host`, same `Origin`, and a random key made at each start                           | `server.test.ts` (change 2)              |
 
 Without the last row, any site the person has open could ask
 `127.0.0.1` for their report. A site can also point its own name at
@@ -135,10 +136,10 @@ repeated sign-ins get accounts locked.
 
 ## 7. Order
 
-| # | Change | Depends on |
-| - | ------ | ---------- |
-| 1 | This plan; `core` (normalise, conversations, the report), `source-imap`, the local program, tests | — |
-| 2 | The connect and report screens, after their mockup is approved | 1 |
-| 3 | Publish to npm; the site shows a sample report and the command | 2 |
-| 4 | The database (architecture D7), then models and chat (PRs 5 to 7) | 3 |
-| — | Gmail's API and JMAP: later, for people who do not want an app password | — |
+| #   | Change                                                                                                                        | Depends on |
+| --- | ----------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| 1   | This plan; `core` (normalise, conversations, the report), `source-imap`, and a program that prints the report in the terminal | —          |
+| 2   | The local page (I1) with the connect and report screens, after their mockup is approved                                       | 1          |
+| 3   | Publish to npm; the site shows a sample report and the command                                                                | 2          |
+| 4   | The database (architecture D7), then models and chat (PRs 5 to 7)                                                             | 3          |
+| —   | Gmail's API and JMAP: later, for people who do not want an app password                                                       | —          |

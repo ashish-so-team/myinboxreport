@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "dev": "bun --filter web dev",
-    "build": "bun --filter web build",
+    "build": "bun --filter web --filter myinboxreport build",
     "lint": "bun --filter '*' lint",
     "typecheck": "bun --filter '*' typecheck",
     "test": "bun --filter '*' test",
