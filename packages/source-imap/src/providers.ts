@@ -28,7 +28,7 @@ const YAHOO: Provider = {
   host: "imap.mail.yahoo.com",
   appPassword: "https://login.yahoo.com/account/security",
 }
-export const IMADO: Provider = {
+const IMADO: Provider = {
   name: "imado",
   host: "imap.imado.cloud",
   appPassword: "https://www.imado.cloud/account",
@@ -43,7 +43,12 @@ const BY_DOMAIN = new Map<string, Provider>([
   ["fastmail.com", FASTMAIL],
   ["fastmail.fm", FASTMAIL],
   ["yahoo.com", YAHOO],
+  ["imado.cloud", IMADO],
 ])
+
+const BY_HOST = new Map(
+  [GMAIL, ICLOUD, FASTMAIL, YAHOO, IMADO].map((p) => [p.host, p])
+)
 
 /** A domain's incoming server gives away who hosts its mail. */
 const BY_MX: readonly [suffix: string, Provider][] = [
@@ -62,16 +67,22 @@ const MICROSOFT_DOMAINS = new Set([
 ])
 
 export type Lookup =
+  /** The address itself says so: `gmail.com` is Gmail. */
   | { found: "provider"; provider: Provider }
-  /** The domain's own record names its server (RFC 6186). */
-  | { found: "server"; host: string }
+  /**
+   * DNS says so. Anyone on the way can forge an answer, and the password
+   * goes where it points, so the person confirms it first (RFC 6186 §6).
+   */
+  | { found: "suggestion"; host: string; provider: Provider | null }
   /** Microsoft takes no passwords over IMAP, so there is no use trying. */
   | { found: "microsoft" }
   | { found: "nothing" }
 
 export type Dns = {
   mx: (domain: string) => Promise<{ exchange: string; priority: number }[]>
-  srv: (name: string) => Promise<{ name: string; port: number }[]>
+  srv: (
+    name: string
+  ) => Promise<{ name: string; port: number; priority: number }[]>
 }
 
 const systemDns: Dns = { mx: resolveMx, srv: resolveSrv }
@@ -98,16 +109,38 @@ export async function findServer(
     orNone(dns.srv(`_imaps._tcp.${domain}`)),
     orNone(dns.mx(domain)),
   ])
-  for (const { exchange } of [...mx].sort((a, b) => a.priority - b.priority)) {
-    const name = exchange.toLowerCase().replace(/\.$/, "")
-    if (under(name, "protection.outlook.com")) return { found: "microsoft" }
-    const hosted = BY_MX.find(([suffix]) => under(name, suffix))
-    if (hosted) return { found: "provider", provider: hosted[1] }
+  const exchanges = [...mx].sort(byPriority).map((r) => bare(r.exchange))
+  if (exchanges.some((name) => under(name, "protection.outlook.com")))
+    return { found: "microsoft" }
+
+  // The domain's own record names its server (RFC 6186). Only port 993,
+  // where the connection is encrypted from its first byte.
+  const named = [...srv]
+    .sort(byPriority)
+    .filter((r) => r.port === 993)
+    .map((r) => bare(r.name))
+    .find(isHostName)
+  if (named)
+    return {
+      found: "suggestion",
+      host: named,
+      provider: BY_HOST.get(named) ?? null,
+    }
+  for (const name of exchanges) {
+    const hosted = BY_MX.find(([suffix]) => under(name, suffix))?.[1]
+    if (hosted)
+      return { found: "suggestion", host: hosted.host, provider: hosted }
   }
-  // Only port 993, where the connection is encrypted from its first byte.
-  const named = srv.find((r) => r.port === 993 && isHostName(r.name))
-  if (named) return { found: "server", host: named.name.toLowerCase() }
   return { found: "nothing" }
+}
+
+function byPriority(a: { priority: number }, b: { priority: number }): number {
+  return a.priority - b.priority
+}
+
+/** DNS names can end in a dot. */
+function bare(name: string): string {
+  return name.toLowerCase().replace(/\.$/, "")
 }
 
 function under(name: string, suffix: string): boolean {

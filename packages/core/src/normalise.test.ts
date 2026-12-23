@@ -7,6 +7,7 @@ import {
   cleanMessageId,
   cleanText,
   isRobotAddress,
+  mailboxOf,
   MAX_ADDRESSES,
   MAX_REPLY_IDS,
   MAX_SUBJECT,
@@ -74,7 +75,34 @@ describe("addresses", () => {
   })
 })
 
+test("your address after a hundred empty ones is still found", () => {
+  const values = [
+    ...Array.from({ length: 100 }, () => ({ address: "", name: "x" })),
+    { address: "me@example.com" },
+  ]
+  expect(cleanAddresses(values).map((a) => a.address)).toEqual([
+    "me@example.com",
+  ])
+})
+
+test("spellings of one mailbox are equal, and others are not", () => {
+  expect(mailboxOf("Me+shop@example.com")).toBe("me@example.com")
+  expect(mailboxOf("a.b+c@googlemail.com")).toBe(mailboxOf("ab@gmail.com"))
+  expect(mailboxOf("a.b@example.com")).not.toBe(mailboxOf("ab@example.com"))
+  expect(mailboxOf("+x@example.com")).toBe("+x@example.com")
+})
+
 describe("message ids", () => {
+  test("one with control characters is not an id", () => {
+    expect(messageIds("<a\u001b[31m@x> <b\u202e@x> <c@x>")).toEqual(["<c@x>"])
+    expect(cleanMessageId("<a\u001b[31m@x>")).toBeNull()
+  })
+
+  test("the first is the message's own, whatever follows it", () => {
+    const more = Array.from({ length: 60 }, (_, i) => `<${i}@x>`).join(" ")
+    expect(cleanMessageId(`<own@x> ${more}`)).toBe("<own@x>")
+  })
+
   test("only bracketed ids count", () => {
     expect(cleanMessageId("<a@x> trailing")).toBe("<a@x>")
     expect(cleanMessageId("a@x")).toBeNull()

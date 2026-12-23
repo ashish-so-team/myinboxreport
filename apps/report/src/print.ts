@@ -1,5 +1,5 @@
 /** The report as plain text, until its screen exists. */
-import type { Report } from "@myinboxreport/core"
+import type { Report, Sender } from "@myinboxreport/core"
 
 const ROWS = 10
 const DAY = 86_400_000
@@ -49,12 +49,12 @@ export function printReport(
   heading("Lists and automated mail")
   for (const s of report.senders.slice(0, ROWS))
     lines.push(
-      row(who(s), `${n(s.received)} in`, `${n(s.unread)} not marked read`)
+      row(sender(s), `${n(s.received)} in`, `${n(s.unread)} not marked read`)
     )
 
   heading("What takes the space")
   for (const s of report.largest.slice(0, ROWS))
-    lines.push(row(who(s), size(s.bytes), `${n(s.received)} messages`))
+    lines.push(row(sender(s), size(s.bytes), `${n(s.received)} messages`))
 
   heading("When it arrives")
   const busiest = Math.max(1, ...report.hours)
@@ -65,7 +65,28 @@ export function printReport(
         n(count)
     )
   )
+  lines.push("")
+  report.weekdays.forEach((count, day) =>
+    lines.push(`${WEEKDAYS[day]!.padEnd(10)}${n(count)}`)
+  )
+  lines.push("")
+  for (const { month, received } of report.months)
+    lines.push(`${month.padEnd(10)}${n(received)}`)
   return lines.join("\n") + "\n"
+}
+
+const WEEKDAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+]
+
+function sender(s: Sender): string {
+  return s.name || s.address || s.key
 }
 
 function who(of: { name: string; address: string }): string {
@@ -73,7 +94,7 @@ function who(of: { name: string; address: string }): string {
 }
 
 function row(first: string, second: string, rest: string): string {
-  return `${fit(first, 30)}  ${fit(second, 18)}  ${rest.slice(0, 60)}`
+  return `${fit(first, 30)}  ${fit(second, 18)}  ${Array.from(rest).slice(0, 60).join("")}`
 }
 
 function fit(text: string, width: number): string {

@@ -27,6 +27,8 @@ function mail(
   const n = ++next
   return {
     ref: `INBOX:${n}`,
+    folder: "INBOX",
+    serverId: null,
     messageId: `<${n}@example.com>`,
     replyTo: [],
     receivedAt: START + hours * HOUR,
@@ -49,6 +51,7 @@ const answer = (
 ) =>
   mail(ME, hours, {
     sent: true,
+    folder: "Sent",
     replyTo: [to.messageId!],
     to: [to.from!],
     ...more,
@@ -121,6 +124,87 @@ describe("waiting on you", () => {
   })
 })
 
+describe("who an answer is for", () => {
+  const to = (...addresses: string[]) =>
+    addresses.map((address) => ({ address, name: "" }))
+
+  test("an answer to one person leaves the other waiting", () => {
+    const root = mail("cy@example.com", 0, { automated: true })
+    const reply = { replyTo: [root.messageId!] }
+    const a = mail("asha@example.com", 1, reply)
+    const b = mail("ben@example.com", 2, reply)
+    const r = report([root, a, b, answer(a, 3)])
+    expect(r.waiting.map((w) => w.address)).toEqual(["ben@example.com"])
+    expect(r.people.find((p) => p.address === "ben@example.com")).toMatchObject(
+      {
+        answered: 0,
+        replyMs: null,
+      }
+    )
+  })
+
+  test("two people in one conversation each wait from their own day", () => {
+    const a = mail("asha@example.com", 24)
+    const c = mail("cy@example.com", 240, { replyTo: [a.messageId!] })
+    expect(
+      report([a, c]).waiting.map((w) => [w.address, w.since, w.messages])
+    ).toEqual([
+      ["asha@example.com", a.receivedAt, 1],
+      ["cy@example.com", c.receivedAt, 1],
+    ])
+  })
+
+  test("mail you were only copied on is not timed by a later answer", () => {
+    const a = mail("asha@example.com", 0, {
+      to: to("ben@example.com"),
+      cc: to(ME),
+    })
+    const b = mail("ben@example.com", 480, { replyTo: [a.messageId!] })
+    const yours = answer(b, 481, { cc: to("asha@example.com") })
+    const people = report([a, b, yours]).people
+    expect(people.map((p) => [p.address, p.answered, p.replyMs])).toEqual([
+      ["asha@example.com", 0, null],
+      ["ben@example.com", 1, HOUR],
+    ])
+  })
+
+  test("an answer in the same second, or before by a wrong clock, counts", () => {
+    for (const hours of [1, 0.999]) {
+      const a = mail("asha@example.com", 1)
+      const r = report([answer(a, hours), a])
+      expect(r.waiting).toEqual([])
+      expect(r.people[0]).toMatchObject({ answered: 1, replyMs: 0 })
+    }
+  })
+
+  test("your address on somebody else's message answers nothing", () => {
+    const a = mail("asha@example.com", 1)
+    const forged = mail(ME, 2, { replyTo: [a.messageId!] })
+    const other = mail("ben@example.com", 3)
+    const r = report([a, forged, other, answer(other, 4)])
+    expect(r.waiting.map((w) => w.address)).toEqual(["asha@example.com"])
+    expect(r.people.map((p) => p.address)).not.toContain(ME)
+    expect(r.sent).toBe(1)
+  })
+
+  test("without a Sent folder, your address is all there is to go by", () => {
+    const a = mail("asha@example.com", 1)
+    const r = report([a, answer(a, 2, { sent: false, folder: "All" })])
+    expect(r.waiting).toEqual([])
+    expect(r.sent).toBe(1)
+  })
+
+  test("your address with a tag is still you", () => {
+    const r = report([
+      mail("asha@example.com", 1, {
+        to: to("ben@example.com"),
+        cc: to("me+lists@example.com"),
+      }),
+    ])
+    expect(r.waiting).toEqual([])
+  })
+})
+
 describe("your people", () => {
   test("counts both ways and the middle time to answer", () => {
     const a = mail("asha@example.com", 0, {
@@ -158,9 +242,23 @@ describe("your people", () => {
         to: [{ address: "asha@example.com", name: "" }],
       }),
     ])
-    expect(r.sent).toBe(2)
+    expect(r.sent).toBe(1)
     expect(r.people.map((p) => p.address)).toEqual(["asha@example.com"])
     expect(r.waiting).toEqual([])
+  })
+
+  test("one message is one, for somebody in both To and Cc", () => {
+    const asha = { address: "asha@example.com", name: "Asha" }
+    const r = report([
+      mail(ME, 1, {
+        sent: true,
+        to: [asha, { address: ME, name: "" }],
+        cc: [asha],
+      }),
+    ])
+    expect(r.people.map((p) => [p.address, p.sent])).toEqual([
+      ["asha@example.com", 1],
+    ])
   })
 })
 
@@ -169,6 +267,41 @@ test("one message in two folders is counted once, as sent", () => {
   const sent = { ...inbox, ref: "Sent:1", sent: true }
   const r = report([inbox, sent])
   expect([r.received, r.sent]).toEqual([0, 1])
+})
+
+test("the server's id joins copies a missing Message-ID can't", () => {
+  const one = { messageId: null, serverId: "77" }
+  const r = report([
+    mail(ME, 1, { ...one, folder: "All" }),
+    mail(ME, 1, { ...one, folder: "Sent", sent: true }),
+  ])
+  expect([r.received, r.sent]).toEqual([0, 1])
+})
+
+test("a Message-ID used twice in one folder is two messages", () => {
+  const same = { messageId: "<alert@example.com>" }
+  const twice = [
+    mail("shop@example.com", 1, same),
+    mail("shop@example.com", 2, same),
+  ]
+  expect(report(twice).received).toBe(2)
+  const copy = { ...twice[0]!, folder: "Work" }
+  expect(report([...twice, copy]).received).toBe(2)
+})
+
+test("a stranger can't hide mail behind the id of yours", () => {
+  const yours = mail(ME, 1, { sent: true, folder: "Sent" })
+  const theirs = mail("asha@example.com", 2, { messageId: yours.messageId })
+  expect(report([yours, theirs]).received).toBe(1)
+})
+
+test("mail outside the days asked for is in none of the counts", () => {
+  const r = report([
+    mail("asha@example.com", -1),
+    mail("asha@example.com", 41 * 24),
+  ])
+  expect(r.received).toBe(0)
+  expect(r.waiting).toEqual([])
 })
 
 test("messages without an id are all kept", () => {
@@ -194,6 +327,21 @@ test("senders: a list is one sender whatever address it uses", () => {
     bytes: 10_000,
   })
   expect(r.largest[0]!.key).toBe("news.example.com")
+})
+
+test("a list of many people has none of their names; a newsletter has its own", () => {
+  const from = (name: string, address: string, listId: string) =>
+    mail(address, 1, { listId, from: { name, address } })
+  const r = report([
+    from("Alice", "alice@example.com", "team.example.com"),
+    from("Bob", "bob@example.com", "team.example.com"),
+    from("Weekly", "b1@example.com", "weekly.example.com"),
+    from("Weekly", "b2@example.com", "weekly.example.com"),
+  ])
+  expect(r.senders.map((s) => s.name || s.address || s.key)).toEqual([
+    "team.example.com",
+    "Weekly",
+  ])
 })
 
 test("time is counted in the zone given, months without mail included", () => {
@@ -227,4 +375,14 @@ test("a chain of 20,000 messages is one conversation, quickly", () => {
   const started = performance.now()
   expect(conversations(chain.toReversed())).toHaveLength(1)
   expect(performance.now() - started).toBeLessThan(1500)
+})
+
+test("messages that name each other in a ring are each kept once", () => {
+  const ring = Array.from({ length: 3 }, (_, i) =>
+    mail("asha@example.com", i, {
+      messageId: `<r${i}@example.com>`,
+      replyTo: [`<r${(i + 1) % 3}@example.com>`],
+    })
+  )
+  expect(conversations(ring)[0]).toHaveLength(3)
 })

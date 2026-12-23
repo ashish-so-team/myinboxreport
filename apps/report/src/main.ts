@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-import { cleanAddress, makeReport } from "@myinboxreport/core"
+import { cleanAddress, cleanText, makeReport } from "@myinboxreport/core"
 import {
   connect,
   ConnectError,
+  errorCode,
   findServer,
   isHostName,
   readMailbox,
+  ReadError,
   type ConnectFailure,
 } from "@myinboxreport/source-imap"
 import { parseArgs } from "node:util"
@@ -20,12 +22,13 @@ message's text, never changes your mailbox, and saves nothing.
 
   --days <n>     how far back to look (90 when not given)
   --host <name>  your mail server, when it can't be found
+  --user <name>  your sign-in name, when it is not your address
   --skipped      list the messages that could not be read
 `
 
 const FAILED: Record<ConnectFailure, string> = {
   "refused-sign-in":
-    "The server refused that sign-in. Most providers need an app password here, not your usual one.",
+    "The server refused that sign-in. Most providers need an app password here, not your usual one. If that is what you used, your sign-in name may not be your address: give it with --user.",
   "not-found": "There is no server at that name.",
   "not-secure":
     "The server could not prove who it is, so nothing was sent to it.",
@@ -41,6 +44,7 @@ async function main(): Promise<void> {
     options: {
       days: { type: "string", default: "90" },
       host: { type: "string" },
+      user: { type: "string" },
       skipped: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -59,20 +63,33 @@ async function main(): Promise<void> {
   if (!isHostName(host)) throw new Stop("That is not a server name.")
 
   say(`Your mail server is ${host}.`)
+  if (process.env.NODE_DEBUG || process.env.NODE_DEBUG_NATIVE)
+    throw new Stop(
+      "NODE_DEBUG is on, and Node would print your password. Turn it off and try again."
+    )
   const password = await askHidden("App password (not shown): ")
   if (!password) throw new Stop("No password was given.")
 
   const until = Date.now()
   const since = until - days * 86_400_000
-  const client = await connect({ address, password, host })
+  const client = await connect({ user: values.user ?? address, password, host })
   try {
-    const read = await readMailbox(client, {
-      since,
-      onProgress: ({ read, folder }) =>
-        process.stderr.isTTY &&
-        process.stderr.write(`\r\x1b[KReading ${printable(folder)}: ${read}`),
-    })
-    if (process.stderr.isTTY) process.stderr.write("\r\x1b[K")
+    let read
+    try {
+      read = await readMailbox(client, {
+        since,
+        onProgress: ({ read, folder }) =>
+          process.stderr.isTTY &&
+          process.stderr.write(`\r\x1b[KReading ${printable(folder)}: ${read}`),
+      })
+    } finally {
+      if (process.stderr.isTTY) process.stderr.write("\r\x1b[K")
+    }
+    // Say goodbye, so the server frees the connection. No need to wait long.
+    await Promise.race([
+      client.logout().catch(() => {}),
+      new Promise((done) => setTimeout(done, 2000).unref()),
+    ])
     const report = makeReport({
       messages: read.messages,
       me: address,
@@ -103,8 +120,16 @@ async function hostFor(address: string): Promise<string> {
         `This looks like ${lookup.provider.name}. Make an app password at ${lookup.provider.appPassword}`
       )
       return lookup.provider.host
-    case "server":
+    case "suggestion": {
+      const whose = lookup.provider ? ` (${lookup.provider.name})` : ""
+      const answer = await askLine(
+        `Your domain's records name ${lookup.host}${whose} as its mail server. Your password will be sent there.\nType yes if that is right, or the name of the right server: `
+      )
+      if (!/^y(?:es)?$/i.test(answer)) return answer
+      if (lookup.provider)
+        say(`Make an app password at ${lookup.provider.appPassword}`)
       return lookup.host
+    }
     case "microsoft":
       throw new Stop(
         "Microsoft mailboxes don't accept an app password over IMAP, so MyInboxReport can't read them yet."
@@ -120,17 +145,19 @@ function say(text: string): void {
 
 /** A folder's name comes from the server, and a terminal obeys what it is sent. */
 function printable(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?")
+  return cleanText(text, 200)
 }
 
 main().catch((error: unknown) => {
+  // The server's own words are never shown: they can hold the password.
   if (error instanceof Stop) say(error.message)
-  else if (error instanceof ConnectError) {
-    say(FAILED[error.reason])
-    if (error.detail) say(`It said: ${printable(error.detail)}`)
-  } else {
+  else if (error instanceof ConnectError)
+    say(FAILED[error.reason] + (error.code ? ` (${error.code})` : ""))
+  else {
+    const why =
+      error instanceof ReadError ? printable(error.message) : errorCode(error)
     say("The read stopped before it finished, so there is no report.")
-    say(printable(error instanceof Error ? error.message : String(error)))
+    if (why) say(why)
   }
   process.exitCode = 1
 })

@@ -10,6 +10,8 @@ export const MAX_ADDRESS = 254
 export const MAX_MESSAGE_ID = 512
 export const MAX_REPLY_IDS = 50
 export const MAX_ADDRESSES = 100
+/** Entries looked at to find those, as many can be empty or malformed. */
+const MAX_ENTRIES = 1000
 
 /**
  * Control characters, and the invisible ones that change direction or
@@ -17,6 +19,10 @@ export const MAX_ADDRESSES = 100
  */
 const UNPRINTABLE =
   /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]+/g
+
+function hasUnprintable(text: string): boolean {
+  return text.search(UNPRINTABLE) >= 0
+}
 
 /** One line of printable text, at most `max` characters. */
 export function cleanText(value: unknown, max: number): string {
@@ -37,8 +43,7 @@ export function cleanAddress(value: unknown): string | null {
   if (address.length > MAX_ADDRESS) return null
   const at = address.lastIndexOf("@")
   if (at < 1 || at === address.length - 1) return null
-  UNPRINTABLE.lastIndex = 0
-  if (UNPRINTABLE.test(address) || /[\s<>,;:"\\]/.test(address)) return null
+  if (hasUnprintable(address) || /[\s<>,;:"\\]/.test(address)) return null
   return address
 }
 
@@ -46,7 +51,8 @@ export function cleanAddresses(
   values: readonly { address?: unknown; name?: unknown }[]
 ): Address[] {
   const found = new Map<string, Address>()
-  for (const value of values.slice(0, MAX_ADDRESSES)) {
+  for (const value of values.slice(0, MAX_ENTRIES)) {
+    if (found.size === MAX_ADDRESSES) break
     const address = cleanAddress(value.address)
     if (address === null || found.has(address)) continue
     found.set(address, { address, name: cleanText(value.name, MAX_NAME) })
@@ -54,20 +60,39 @@ export function cleanAddresses(
   return [...found.values()]
 }
 
+/**
+ * Two spellings of one mailbox compare equal: `me+shop@…` is delivered to
+ * `me@…`, and Gmail ignores dots. Used only to know which addresses are
+ * the person's own.
+ */
+export function mailboxOf(address: string): string {
+  const at = address.lastIndexOf("@")
+  let local = address.slice(0, at).toLowerCase()
+  let domain = address.slice(at + 1).toLowerCase()
+  local = local.replace(/(?<=.)\+.*$/, "")
+  if (domain === "googlemail.com") domain = "gmail.com"
+  if (domain === "gmail.com") local = local.replaceAll(".", "")
+  return `${local}@${domain}`
+}
+
 /** The first `<…>` in a `Message-ID`, brackets kept, or null. */
 export function cleanMessageId(value: unknown): string | null {
-  return messageIds(value)[0] ?? null
+  if (typeof value !== "string") return null
+  return idsIn(value.slice(0, 4 * MAX_MESSAGE_ID))[0] ?? null
 }
 
 /** Every `<…>` in a header of ids, the nearest `MAX_REPLY_IDS` kept. */
 export function messageIds(value: unknown): string[] {
   if (typeof value !== "string") return []
   // The nearest ids are last, so a header that is too long loses its start.
-  const tail = value.slice(-MAX_REPLY_IDS * MAX_MESSAGE_ID)
-  const ids = (tail.match(/<[^<>\s]+>/g) ?? []).filter(
-    (id) => id.length <= MAX_MESSAGE_ID
-  )
+  const ids = idsIn(value.slice(-MAX_REPLY_IDS * MAX_MESSAGE_ID))
   return [...new Set(ids)].slice(-MAX_REPLY_IDS)
+}
+
+function idsIn(text: string): string[] {
+  return (text.match(/<[^<>\s]+>/g) ?? []).filter(
+    (id) => id.length <= MAX_MESSAGE_ID && !hasUnprintable(id)
+  )
 }
 
 /** The identifier of a `List-Id`: `Weekly news <news.example.com>`. */

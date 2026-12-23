@@ -68,52 +68,72 @@ IMAP's read-only mode, and headers are fetched with `PEEK`, which leaves
 mail unread. A test records every command sent and refuses any outside a
 short list.
 
-**I5. One connection, encrypted, to one server.** TLS on port 993 with the
-certificate checked. No plain-text fallback and no "ignore certificate
-errors" switch.
+**I5. One connection, encrypted, to one server the person agreed to.** TLS
+on port 993 with the certificate checked. No plain-text fallback and no
+"ignore certificate errors" switch, and one set in the shell for Node is not
+followed. A well-known address (`gmail.com`) has its server written in the
+code. For any other domain DNS only suggests one, and the person confirms the
+name before typing a password: a forged answer can point at a stranger's
+server with a perfectly good certificate of its own.
 
 **I6. Published as one bundled file with no runtime dependencies.** What we
 tested is what runs, and `npx` resolves nothing else at install time.
 
 ## 4. What is read, kept and sent
 
-|                |                                                                                                                                              |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Read           | From, To, Cc, Subject, Message-ID, In-Reply-To, References, List-Id, List-Unsubscribe, Auto-Submitted; plus arrival date, size and read flag |
-| Not read       | bodies, attachments, Junk, Trash, Drafts                                                                                                     |
-| Kept on disk   | nothing                                                                                                                                      |
-| Kept in memory | the password and the headers, until the program closes or the person presses Forget                                                          |
-| Sent           | the address and password, to that mail server and nowhere else                                                                               |
-| Looked up      | the address's domain in DNS, to find its mail server                                                                                         |
+|                |                                                                                                                                                                                             |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read           | From, To, Cc, Subject, Message-ID, In-Reply-To, References, List-Id, List-Unsubscribe, Auto-Submitted; plus arrival date, size and read flag                                                |
+| Not read       | bodies, attachments, Junk, Trash, Drafts wherever they are kept, messages marked deleted, and folders other people share with you                                                           |
+| Kept on disk   | nothing                                                                                                                                                                                     |
+| Kept in memory | the password and the headers, until the program closes or the person presses Forget                                                                                                         |
+| Sent           | the address (or sign-in name) and password, this program's name and version, and the kind of computer (`darwin`, `linux`, `win32`; Yahoo asks for it), to that mail server and nowhere else |
+| Looked up      | the address's domain in DNS, to find its mail server                                                                                                                                        |
 
 ## 5. How the report counts
 
-- **Yours** is the address signed in with, plus every From address found in
-  the Sent folder, so aliases count as you.
+- **Written by you** means it was in a Sent folder. A From address proves
+  nothing, since anyone can write yours there. Only a mailbox with nothing in
+  Sent falls back to it.
+- **Your addresses** are the one signed in with and every From address found
+  in Sent, so aliases count as you. `me+shop@` is `me@`, and Gmail's dots are
+  ignored.
 - **Automated** mail has a `List-Id` or `List-Unsubscribe`, an
-  `Auto-Submitted` other than `no`, or a sender such as `no-reply@`. Everything else is a person.
+  `Auto-Submitted` other than `no`, or a sender such as `no-reply@`. So is mail
+  from your own address that is not in Sent, such as a form on your site.
+  Everything else is a person.
 - **A conversation** joins messages through `Message-ID`, `In-Reply-To` and
   `References`. Subjects are never used to join: two invoices with one
   subject are not one conversation.
-- **Answered** means a later message of yours is in the conversation. An
-  answer sent from a server that did not save it to Sent cannot be seen, and
-  the report says so when it finds no Sent folder.
+- **Answered** means a message of yours replies to it directly, or is sent to
+  its sender later in the conversation. An answer to one person is not an
+  answer to another who wrote in the same conversation. A reply is always
+  placed after what it answers, even when a clock says otherwise.
+- **Waiting** is counted for each person in a conversation, from the first of
+  theirs without an answer, longest wait first. Mail you are only copied on
+  is not waiting on you.
+- An answer sent from a server that did not save it to Sent cannot be seen,
+  and the report says so when it finds no Sent folder.
 - **Unread** is the server's flag. It says "not marked read", not "never
   looked at", and the screen uses those words.
-- Gmail keeps one message under several labels; messages are counted once,
-  by `Message-ID`.
+- A message in several folders is counted once: by the server's own id for it
+  where there is one (Gmail, Fastmail), or by `Message-ID` and sender. Two in
+  one folder with one `Message-ID` are two messages.
+- Only mail inside the days asked for is counted, to the second.
 
 ## 6. Threat model
 
 ### Hostile input
 
-| Field                          | Comes from                   | Reaches                  | Shape required                                                                             | Test                                     |
-| ------------------------------ | ---------------------------- | ------------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| Subject, names, addresses, ids | any sender                   | memory, screen           | decoded, control and direction-changing characters removed, length capped                  | `normalise.test.ts`                      |
-| References chains              | any sender                   | conversation joining     | at most 50 ids a message; joining is iterative                                             | `report.test.ts`: a 20,000-message chain |
-| Rendered values                | any sender                   | the page                 | written as text, never as HTML; no link or image made from mail                            | `page.test.ts` (change 2)                |
-| Server replies                 | the mail server              | the program              | a message without a usable date, or that never came, is listed as skipped, with the reason | `read.test.ts`                           |
-| Requests to the local page     | any site open in the browser | the password, the report | exact `Host`, same `Origin`, and a random key made at each start                           | `server.test.ts` (change 2)              |
+| Field                          | Comes from                   | Reaches                  | Shape required                                                                                                                                                           | Test                                     |
+| ------------------------------ | ---------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| Subject, names, addresses, ids | any sender                   | memory, screen           | decoded, control and direction-changing characters removed, length capped                                                                                                | `normalise.test.ts`                      |
+| References chains              | any sender                   | conversation joining     | at most 50 ids a message; joining is iterative                                                                                                                           | `report.test.ts`: a 20,000-message chain |
+| Rendered values                | any sender                   | the page                 | written as text, never as HTML; no link or image made from mail                                                                                                          | `page.test.ts` (change 2)                |
+| Server replies                 | the mail server              | the program              | a message without a usable date, or that never came, is listed as skipped, with the reason; one answer is at most 32 MB; a search cut short is carried on or is an error | `read.test.ts`                           |
+| Server's own words             | the mail server              | the terminal             | never shown: they can repeat the password                                                                                                                                | `read.test.ts`                           |
+| The server's name              | DNS, which can be forged     | where the password goes  | a suggestion the person confirms (I5)                                                                                                                                    | `providers.test.ts`                      |
+| Requests to the local page     | any site open in the browser | the password, the report | exact `Host`, same `Origin`, and a random key made at each start                                                                                                         | `server.test.ts` (change 2)              |
 
 Without the last row, any site the person has open could ask
 `127.0.0.1` for their report. A site can also point its own name at

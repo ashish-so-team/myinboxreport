@@ -4,7 +4,7 @@
  */
 import type { MailHeaders } from "./message"
 
-/** Groups of messages, each in order of arrival. */
+/** Groups of messages, each in the order they were written. */
 export function conversations(
   messages: readonly MailHeaders[]
 ): MailHeaders[][] {
@@ -46,7 +46,46 @@ export function conversations(
     if (group) group.push(message)
     else groups.set(root, [message])
   })
-  return [...groups.values()].map((group) =>
-    group.sort((a, b) => a.receivedAt - b.receivedAt)
-  )
+  return [...groups.values()].map(inOrder)
+}
+
+/**
+ * By arrival, but never a reply before what it answers. Servers keep time
+ * to the second and their clocks differ, so a quick answer can carry the
+ * same time as the question, or an earlier one.
+ */
+function inOrder(group: MailHeaders[]): MailHeaders[] {
+  if (group.length < 2) return group
+  const byTime = [...group].sort((a, b) => a.receivedAt - b.receivedAt)
+  // The first with each id: ids can repeat, and following every pair of
+  // them would let a sender make this slow.
+  const withId = new Map<string, number>()
+  byTime.forEach((m, i) => {
+    if (m.messageId && !withId.has(m.messageId)) withId.set(m.messageId, i)
+  })
+  const parentsOf = (i: number) =>
+    byTime[i]!.replyTo.map((id) => withId.get(id)).filter(
+      (at) => at !== undefined
+    )
+
+  const ordered: MailHeaders[] = []
+  // Entered once each, so headers that name each other in a ring end too.
+  const entered = new Set<number>()
+  for (let start = 0; start < byTime.length; start++) {
+    if (entered.has(start)) continue
+    entered.add(start)
+    const path = [{ at: start, parents: parentsOf(start) }]
+    while (path.length) {
+      const top = path.at(-1)!
+      const parent = top.parents.shift()
+      if (parent === undefined) {
+        ordered.push(byTime[top.at]!)
+        path.pop()
+      } else if (!entered.has(parent)) {
+        entered.add(parent)
+        path.push({ at: parent, parents: parentsOf(parent) })
+      }
+    }
+  }
+  return ordered
 }

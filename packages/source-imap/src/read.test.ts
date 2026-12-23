@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { ImapFlow } from "imapflow"
 
-import { ConnectError, QUIET, signIn } from "./connect"
+import { clientOptions, connect, ConnectError, QUIET, signIn } from "./connect"
 import { fakeServer, type FakeFolder } from "./fake-server"
-import { BATCH, foldersToRead, HEADERS, readMailbox } from "./read"
+import {
+  BATCH,
+  batches,
+  foldersToRead,
+  HEADERS,
+  ReadError,
+  readMailbox,
+} from "./read"
 
 const SINCE = Date.UTC(2026, 11, 1)
 const open: { close: () => void }[] = []
@@ -13,7 +20,7 @@ afterEach(() => {
 
 async function serve(
   folders: FakeFolder[],
-  more: { dropAt?: RegExp; password?: string } = {}
+  more: Omit<Parameters<typeof fakeServer>[0], "folders"> = {}
 ) {
   const server = await fakeServer({ folders, ...more })
   open.push(server)
@@ -58,6 +65,8 @@ describe("reading a mailbox", () => {
     expect(read.sentFolder).toBe(false)
     expect(read.messages[0]).toEqual({
       ref: "INBOX:1",
+      folder: "INBOX",
+      serverId: null,
       messageId: "<1@example.com>",
       replyTo: ["<0@example.com>"],
       receivedAt: Date.UTC(2026, 11, 10, 9),
@@ -82,28 +91,137 @@ describe("reading a mailbox", () => {
     })
   })
 
-  test("sends only commands that read, and asks for no body", async () => {
-    const { server, client } = await serve([
-      { name: "INBOX", messages: [{ headers: HELLO }] },
-      { name: "Sent", use: "\\Sent", messages: [{ headers: HELLO }] },
+  // The commands the library sends depend on what the server says it can
+  // do, so a plain server alone would prove little.
+  const SERVERS = {
+    plain: "",
+    Gmail:
+      "SASL-IR AUTH=PLAIN ID NAMESPACE UNSELECT IDLE XLIST CHILDREN X-GM-EXT-1 UIDPLUS COMPRESS=DEFLATE ENABLE MOVE CONDSTORE ESEARCH UTF8=ACCEPT LIST-EXTENDED LIST-STATUS SPECIAL-USE",
+    "a new one":
+      "AUTH=PLAIN IMAP4rev2 ID NAMESPACE ENABLE CONDSTORE QRESYNC COMPRESS=DEFLATE OBJECTID UIDONLY MESSAGELIMIT=1000 WITHIN LIST-EXTENDED SPECIAL-USE UTF8=ACCEPT",
+  }
+  for (const [name, can] of Object.entries(SERVERS))
+    test(`sends only commands that read, and asks for no body: ${name}`, async () => {
+      const { server, client } = await serve(
+        [
+          { name: "INBOX", messages: [{ headers: HELLO }] },
+          { name: "Sent", use: "\\Sent", messages: [{ headers: HELLO }] },
+        ],
+        { can }
+      )
+      await signIn(client)
+      expect(
+        (await readMailbox(client, { since: SINCE })).messages
+      ).toHaveLength(2)
+      await client.logout()
+      const allowed =
+        /^(?:CAPABILITY$|ID |LOGIN |AUTHENTICATE PLAIN|NAMESPACE$|X?LIST |LSUB |EXAMINE |UID SEARCH |UID FETCH |NOOP$|LOGOUT$)/
+      expect(server.commands.filter((c) => !allowed.test(c))).toEqual([])
+      const fetches = server.commands.filter((c) => c.startsWith("UID FETCH"))
+      expect(fetches.length).toBe(2)
+      for (const fetch of fetches) {
+        const parts = fetch.match(/(?:BODY|RFC822|BINARY)[^\s()]*/g) ?? []
+        expect(parts.toSorted()).toEqual([
+          "BODY.PEEK[HEADER.FIELDS",
+          "RFC822.SIZE",
+        ])
+        expect(fetch.toUpperCase()).toContain(
+          `[HEADER.FIELDS (${HEADERS.join(" ").toUpperCase()})]`
+        )
+      }
+      const id = server.commands.find((c) => c.startsWith("ID "))
+      if (id) expect(id).not.toMatch(/os-version|postal/i)
+    })
+
+  test("a search the server stops early is carried on to the end", async () => {
+    const messages = Array.from({ length: 25 }, () => ({ headers: HELLO }))
+    const { server, client } = await serve([{ name: "INBOX", messages }], {
+      searchLimit: 10,
+    })
+    await signIn(client)
+    const read = await readMailbox(client, { since: SINCE })
+    expect(read.messages).toHaveLength(25)
+    expect(
+      server.commands.filter((c) => c.startsWith("UID SEARCH"))
+    ).toHaveLength(3)
+  })
+
+  test("a search cut short without saying where is an error", async () => {
+    const messages = Array.from({ length: 25 }, () => ({ headers: HELLO }))
+    const { client } = await serve([{ name: "INBOX", messages }], {
+      searchLimit: 10,
+      searchLimitSilent: true,
+    })
+    await signIn(client)
+    await expect(readMailbox(client, { since: SINCE })).rejects.toThrow(
+      ReadError
+    )
+  })
+
+  test("a message sent in two parts is one message", async () => {
+    const { client } = await serve(
+      [{ name: "INBOX", messages: [{ headers: HELLO }, { headers: HELLO }] }],
+      { split: true }
+    )
+    await signIn(client)
+    const read = await readMailbox(client, { since: SINCE })
+    expect(read.skipped).toEqual([])
+    expect(read.messages.map((m) => [m.ref, m.subject, m.sizeBytes])).toEqual([
+      ["INBOX:1", "Hello 👋", 1000],
+      ["INBOX:2", "Hello 👋", 1000],
+    ])
+  })
+
+  test("drafts in Gmail's All Mail are not read, and its ids are kept", async () => {
+    const { server, client } = await serve(
+      [
+        {
+          name: "All",
+          use: "\\All",
+          messages: [
+            { headers: HELLO, gmailId: "77" },
+            { headers: HELLO, flags: "\\Draft" },
+            { headers: HELLO, flags: "\\Deleted" },
+          ],
+        },
+      ],
+      { can: "X-GM-EXT-1 SPECIAL-USE" }
+    )
+    await signIn(client)
+    const read = await readMailbox(client, { since: SINCE })
+    expect(read.messages.map((m) => m.serverId)).toEqual(["77"])
+    expect(read.skipped).toEqual([])
+    expect(server.commands.find((c) => c.startsWith("UID SEARCH"))).toMatch(
+      /UNDRAFT/
+    )
+  })
+
+  test("a header block that would fill the memory ends the read", async () => {
+    const { client } = await serve([
+      {
+        name: "INBOX",
+        messages: [{ headers: `Subject: ${"x".repeat(5 * 1024 * 1024)}\n` }],
+      },
     ])
     await signIn(client)
-    await readMailbox(client, { since: SINCE })
-    const allowed =
-      /^(?:CAPABILITY|ID |LOGIN |NAMESPACE|LIST |LSUB |EXAMINE |UID SEARCH |UID FETCH |NOOP|LOGOUT)/
-    expect(server.commands.filter((c) => !allowed.test(c))).toEqual([])
-    const fetches = server.commands.filter((c) => c.startsWith("UID FETCH"))
-    expect(fetches.length).toBe(2)
-    for (const fetch of fetches) {
-      const parts = fetch.match(/(?:BODY|RFC822|BINARY)[^\s()]*/g) ?? []
-      expect(parts.toSorted()).toEqual([
-        "BODY.PEEK[HEADER.FIELDS",
-        "RFC822.SIZE",
-      ])
-      expect(fetch.toUpperCase()).toContain(
-        `[HEADER.FIELDS (${HEADERS.join(" ").toUpperCase()})]`
-      )
-    }
+    await expect(readMailbox(client, { since: SINCE })).rejects.toThrow()
+  })
+
+  test("another person's folders are not read", async () => {
+    const { client } = await serve(
+      [
+        { name: "INBOX", messages: [{ headers: HELLO }] },
+        { name: "Other Users/ben", messages: [{ headers: HELLO }] },
+        { name: "Shared/team", messages: [{ headers: HELLO }] },
+      ],
+      {
+        can: "NAMESPACE",
+        namespace: '(("" "/")) (("Other Users/" "/")) (("Shared/" "/"))',
+      }
+    )
+    await signIn(client)
+    const read = await readMailbox(client, { since: SINCE })
+    expect(read.folders).toEqual(["INBOX"])
   })
 
   test("reads a large folder in batches, and tells how far it is", async () => {
@@ -173,14 +291,43 @@ describe("reading a mailbox", () => {
     await expect(readMailbox(client, { since: SINCE })).rejects.toThrow()
   })
 
-  test("a refused password says so, and is tried once", async () => {
-    const { server, client } = await serve([], { password: "other" })
+  test("a refused password says so, is tried once, and is never repeated", async () => {
+    const { server, client } = await serve([], {
+      password: "other",
+      echo: true,
+    })
     const error = await signIn(client).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ConnectError)
     expect((error as ConnectError).reason).toBe("refused-sign-in")
-    expect((error as ConnectError).detail).not.toContain("secret")
+    expect(Object.values(error as object).join(" ")).not.toContain("secret")
     expect(server.commands.filter((c) => /^LOGIN/.test(c))).toHaveLength(1)
   })
+})
+
+describe("the connection", () => {
+  const account = { user: "me", password: "secret", host: "imap.example.com" }
+  test("checks the certificate, whatever the shell has set", () => {
+    expect(clientOptions(account)).toMatchObject({
+      port: 993,
+      secure: true,
+      tls: { rejectUnauthorized: true },
+    })
+  })
+  test("goes to a named server and nowhere else", async () => {
+    for (const host of ["", "127.0.0.1", "localhost"])
+      await expect(connect({ ...account, host })).rejects.toThrow(ConnectError)
+  })
+})
+
+test("what is asked for is cut into short commands", () => {
+  const plain = [...batches(Array.from({ length: 1001 }, (_, i) => i + 5))]
+  expect(plain.map((b) => b.set)).toEqual(["5:504", "505:1004", "1005"])
+  const sparse = Array.from({ length: 2000 }, (_, i) => 100_000_000 + i * 2)
+  const cut = [...batches(sparse)]
+  expect(cut.flatMap((b) => b.uids)).toEqual(sparse)
+  expect(Math.max(...cut.map((b) => b.set.length))).toBeLessThanOrEqual(900)
+  expect([...batches([3, 4, 9])][0]!.set).toBe("3:4,9")
+  expect([...batches([])]).toEqual([])
 })
 
 describe("which folders are read", () => {
@@ -197,19 +344,37 @@ describe("which folders are read", () => {
         folder("Junk", "\\Junk"),
         folder("Trash", "\\Trash"),
         folder("Drafts", "\\Drafts"),
-        folder("Parent", undefined, "\\Noselect"),
+        folder("Parent", undefined, "\\NoSelect"),
+        folder("Deleted Messages", undefined, "\\trash"),
         folder("Parent/Work"),
       ]).map((f) => f.path)
     ).toEqual(["INBOX", "Sent", "Parent/Work"])
   })
-  test("where one folder holds everything, that one and Sent", () => {
+  test("a second Sent folder is Sent too", () => {
     expect(
       foldersToRead([
-        folder("INBOX"),
-        folder("Label"),
-        folder("[Gmail]/All Mail", "\\All"),
-        folder("[Gmail]/Sent Mail", "\\Sent"),
-      ]).map((f) => f.path)
-    ).toEqual(["[Gmail]/All Mail", "[Gmail]/Sent Mail"])
+        folder("Sent", "\\Sent", "\\Sent"),
+        folder("Sent Messages", undefined, "\\Sent"),
+      ]).map((f) => f.sent)
+    ).toEqual([true, true])
+  })
+  const withAll = [
+    folder("INBOX"),
+    folder("Label"),
+    folder("All Mail", "\\All"),
+    folder("Sent Mail", "\\Sent"),
+  ]
+  test("on Gmail, the one that holds everything and Sent", () => {
+    expect(foldersToRead(withAll, { gmail: true }).map((f) => f.path)).toEqual([
+      "All Mail",
+      "Sent Mail",
+    ])
+  })
+  test("elsewhere, each folder and not the view over them", () => {
+    expect(foldersToRead(withAll).map((f) => f.path)).toEqual([
+      "INBOX",
+      "Label",
+      "Sent Mail",
+    ])
   })
 })

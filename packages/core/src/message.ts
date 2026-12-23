@@ -10,6 +10,12 @@ export type Address = {
 export type MailHeaders = {
   /** Where it was read: a folder and the server's number for it there. */
   ref: string
+  folder: string
+  /**
+   * The server's own id for the message, the same in every folder that
+   * holds it, or null where the server has none.
+   */
+  serverId: string | null
   /** The sender's `Message-ID`, or null when there is no usable one. */
   messageId: string | null
   /** `In-Reply-To` and `References`, nearest last, without repeats. */

@@ -1,15 +1,15 @@
 /** The report: counts over headers, and nothing a model decided (§5). */
 import type { MailHeaders } from "./message"
-import { isRobotAddress } from "./normalise"
+import { isRobotAddress, mailboxOf } from "./normalise"
 import { conversations } from "./threads"
 
 export type Waiting = {
   address: string
   name: string
   subject: string
-  /** When the oldest message still without an answer arrived. */
+  /** When the oldest of theirs still without an answer arrived. */
   since: number
-  /** How many they have sent since your last answer. */
+  /** How many of theirs in this conversation have no answer. */
   messages: number
 }
 
@@ -20,7 +20,7 @@ export type Person = {
   received: number
   /** Your messages with them in To or Cc. */
   sent: number
-  /** Of theirs, how many a later message of yours followed. */
+  /** Of theirs, how many you answered. */
   answered: number
   /** The middle time from their message to your answer; null without one. */
   replyMs: number | null
@@ -29,6 +29,7 @@ export type Person = {
 export type Sender = {
   /** The list's id, or the address. */
   key: string
+  /** Empty, as is the name, for a list that many people write to. */
   address: string
   name: string
   received: number
@@ -89,21 +90,32 @@ export function makeReport(input: {
   timeOf?: (at: number) => LocalTime
 }): Report {
   const { since, until, timeOf = localTime } = input
-  const messages = once(input.messages)
+  const messages = once(
+    input.messages.filter((m) => m.receivedAt >= since && m.receivedAt <= until)
+  )
 
-  // Yours: the address signed in with, and what the Sent folder sent as.
-  const mine = new Set([input.me.toLowerCase()])
-  for (const m of messages) if (m.sent && m.from) mine.add(m.from.address)
+  // Your addresses: the one signed in with, and what Sent sent as.
+  const own = new Set([mailboxOf(input.me)])
+  const hasSent = messages.some((m) => m.sent)
+  for (const m of messages)
+    if (m.sent && m.from) own.add(mailboxOf(m.from.address))
+  const isYou: IsYou = (address) => own.has(mailboxOf(address))
+
+  // Written by you: it was in Sent. A From address proves nothing, as
+  // anyone can write yours there, so it counts only for lack of a Sent.
   const isMine = (m: MailHeaders) =>
-    m.sent || (m.from !== null && mine.has(m.from.address))
+    hasSent ? m.sent : m.from !== null && isYou(m.from.address)
+  // From your own address but not in Sent is a form on your site, or a
+  // device, or somebody pretending. None is a person waiting.
   const isAutomated = (m: MailHeaders) =>
     m.automated ||
     m.listId !== null ||
     m.from === null ||
-    isRobotAddress(m.from.address)
+    isRobotAddress(m.from.address) ||
+    isYou(m.from.address)
 
   const received = messages.filter((m) => !isMine(m))
-  const own = messages.filter(isMine)
+  const written = messages.filter(isMine)
   const robots = received.filter(isAutomated)
 
   const hours = Array<number>(24).fill(0)
@@ -117,19 +129,19 @@ export function makeReport(input: {
     byMonth.set(month, (byMonth.get(month) ?? 0) + 1)
   }
 
-  const { waiting, answeredBy } = answers(messages, isMine, isAutomated, mine)
+  const { waiting, answeredBy } = answers(messages, isMine, isAutomated, isYou)
 
   return {
     since,
     until,
     received: received.length,
-    sent: own.length,
+    sent: written.length,
     fromPeople: received.length - robots.length,
     automated: robots.length,
     unread: received.filter((m) => m.unread).length,
     bytes: messages.reduce((sum, m) => sum + m.sizeBytes, 0),
     waiting,
-    people: people(received, own, isAutomated, answeredBy),
+    people: people(received, written, isAutomated, isYou, answeredBy),
     senders: senders(robots).sort(
       (a, b) => b.received - a.received || compare(a.key, b.key)
     ),
@@ -142,24 +154,55 @@ export function makeReport(input: {
       month,
       received: byMonth.get(month) ?? 0,
     })),
-    noSentMail: own.length === 0,
+    noSentMail: written.length === 0,
   }
 }
 
+type IsYou = (address: string) => boolean
+
 /**
- * One of each message: Gmail holds one under several labels, and a copy to
- * yourself is in Sent and in the inbox. The Sent copy is the one kept, as
- * it says who wrote it.
+ * One of each message. Gmail holds one under several labels, which its own
+ * id settles. Elsewhere a copy in another folder has the same Message-ID
+ * and sender. In one folder, two with one Message-ID are two messages:
+ * some programs send every alert with the same one.
  */
 function once(messages: readonly MailHeaders[]): MailHeaders[] {
-  const kept = new Map<string, MailHeaders>()
+  const byServer = new Map<string, MailHeaders>()
+  const rest: MailHeaders[] = []
   for (const m of messages) {
-    const key = m.messageId ?? m.ref
-    const held = kept.get(key)
-    if (!held || (m.sent && !held.sent)) kept.set(key, m)
+    if (m.serverId === null) rest.push(m)
+    else if (!byServer.has(m.serverId) || m.sent) byServer.set(m.serverId, m)
   }
-  return [...kept.values()]
+
+  const kept: MailHeaders[] = []
+  const copies = new Map<string, Map<string, MailHeaders[]>>()
+  for (const m of [...byServer.values(), ...rest]) {
+    if (m.messageId === null) {
+      kept.push(m)
+      continue
+    }
+    const key = `${m.messageId} ${m.from?.address ?? ""}`
+    let folders = copies.get(key)
+    if (!folders) copies.set(key, (folders = new Map()))
+    // Sent folders count as one place, whatever the server calls them.
+    const place = m.sent ? SENT : m.folder
+    const held = folders.get(place)
+    if (held) held.push(m)
+    else folders.set(place, [m])
+  }
+  for (const folders of copies.values()) {
+    // A copy to yourself is in Sent and in the inbox. Sent is the one kept,
+    // as it says who wrote it.
+    const most =
+      folders.get(SENT) ??
+      [...folders.values()].reduce((a, b) => (b.length > a.length ? b : a))
+    kept.push(...most)
+  }
+  return kept
 }
+
+/** Not a folder's name: those can't hold a line break. */
+const SENT = "\n"
 
 type Answered = { answered: number; times: number[] }
 
@@ -167,7 +210,7 @@ function answers(
   messages: readonly MailHeaders[],
   isMine: (m: MailHeaders) => boolean,
   isAutomated: (m: MailHeaders) => boolean,
-  mine: ReadonlySet<string>
+  isYou: IsYou
 ): { waiting: Waiting[]; answeredBy: Map<string, Answered> } {
   const waiting: Waiting[] = []
   const answeredBy = new Map<string, Answered>()
@@ -179,48 +222,63 @@ function answers(
         if (!isAutomated(m)) open.push(m)
         continue
       }
-      // Your message answers everyone who wrote since your last one. Each
-      // person's wait is counted once, from the first of theirs.
+      // Your message answers the one it replies to, and what the people it
+      // is sent to had asked you. Two people can write to you apart in one
+      // conversation, and an answer to one is not an answer to the other.
+      const to = new Set([...m.to, ...m.cc].map((a) => a.address))
+      const repliesTo = m.replyTo.at(-1)
       const timed = new Set<string>()
-      for (const theirs of open) {
+      open = open.filter((theirs) => {
         const address = theirs.from!.address
+        const direct =
+          theirs.messageId !== null && theirs.messageId === repliesTo
+        if (!direct && !(to.has(address) && asksYou(theirs, isYou))) return true
         const held = answeredBy.get(address) ?? { answered: 0, times: [] }
         held.answered++
+        // Each person's wait is counted once, from the first of theirs.
         if (!timed.has(address)) {
           timed.add(address)
-          held.times.push(m.receivedAt - theirs.receivedAt)
+          held.times.push(Math.max(0, m.receivedAt - theirs.receivedAt))
         }
         answeredBy.set(address, held)
-      }
-      open = []
+        return false
+      })
     }
 
-    // Mail you are only copied on is not waiting on you. An address of
-    // yours in neither To nor Cc is an alias or a Bcc, so it counts.
-    const asked = open.filter((m) => {
-      const inTo = m.to.some((a) => mine.has(a.address))
-      const inCc = m.cc.some((a) => mine.has(a.address))
-      return inTo || !inCc
-    })
-    const first = asked[0]
-    const last = asked.at(-1)
-    if (!first || !last) continue
-    waiting.push({
-      address: last.from!.address,
-      name: last.from!.name,
-      subject: last.subject,
-      since: first.receivedAt,
-      messages: asked.length,
-    })
+    const byPerson = new Map<string, Waiting>()
+    for (const m of open) {
+      if (!asksYou(m, isYou)) continue
+      const { address, name } = m.from!
+      const held = byPerson.get(address)
+      byPerson.set(address, {
+        address,
+        name: name || (held?.name ?? ""),
+        subject: m.subject,
+        since: Math.min(m.receivedAt, held?.since ?? Infinity),
+        messages: (held?.messages ?? 0) + 1,
+      })
+    }
+    waiting.push(...byPerson.values())
   }
-  waiting.sort((a, b) => b.since - a.since)
+  waiting.sort((a, b) => a.since - b.since)
   return { waiting, answeredBy }
+}
+
+/**
+ * Mail you are only copied on asks nothing of you. An address of yours in
+ * neither To nor Cc is an alias or a Bcc, so that counts.
+ */
+function asksYou(m: MailHeaders, isYou: IsYou): boolean {
+  return (
+    m.to.some((a) => isYou(a.address)) || !m.cc.some((a) => isYou(a.address))
+  )
 }
 
 function people(
   received: readonly MailHeaders[],
-  own: readonly MailHeaders[],
+  written: readonly MailHeaders[],
   isAutomated: (m: MailHeaders) => boolean,
+  isYou: IsYou,
   answeredBy: ReadonlyMap<string, Answered>
 ): Person[] {
   const found = new Map<string, Person>()
@@ -245,10 +303,12 @@ function people(
     if (isAutomated(m)) continue
     personAt(m.from!.address, m.from!.name).received++
   }
-  for (const m of own) {
-    for (const a of [...m.to, ...m.cc]) {
-      if (a.address === m.from?.address || isRobotAddress(a.address)) continue
-      personAt(a.address, a.name).sent++
+  for (const m of written) {
+    // Once a message, for somebody in both To and Cc.
+    const to = new Map([...m.cc, ...m.to].map((a) => [a.address, a.name]))
+    for (const [address, name] of to) {
+      if (isYou(address) || isRobotAddress(address)) continue
+      personAt(address, name).sent++
     }
   }
   return [...found.values()].sort(
@@ -262,17 +322,21 @@ function senders(messages: readonly MailHeaders[]): Sender[] {
   const found = new Map<string, Sender>()
   for (const m of messages) {
     const key = m.listId ?? m.from?.address ?? "(no sender)"
+    const address = m.from?.address ?? ""
+    const name = m.from?.name ?? ""
     let sender = found.get(key)
     if (!sender) {
-      sender = {
-        key,
-        address: m.from?.address ?? "",
-        name: m.from?.name ?? "",
-        received: 0,
-        unread: 0,
-        bytes: 0,
-      }
+      sender = { key, address, name, received: 0, unread: 0, bytes: 0 }
       found.set(key, sender)
+    }
+    // A list many people write to goes by its own name, not by the first
+    // person's. A newsletter keeps one name, even from changing addresses.
+    if (
+      m.listId !== null &&
+      (sender.name || sender.address) !== (name || address)
+    ) {
+      sender.name = ""
+      sender.address = ""
     }
     sender.received++
     if (m.unread) sender.unread++

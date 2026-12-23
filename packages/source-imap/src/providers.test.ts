@@ -12,10 +12,14 @@ test("a well-known address needs no lookup", async () => {
   expect(found).toMatchObject({ provider: { host: "imap.gmail.com" } })
 })
 
-test("an own domain is known by who receives its mail", async () => {
+test("what DNS says is a suggestion to confirm, never a decision", async () => {
   expect(
     await findServer("a@example.com", dns({ mx: mx("aspmx.l.google.com.") }))
-  ).toMatchObject({ provider: { name: "Gmail" } })
+  ).toMatchObject({
+    found: "suggestion",
+    host: "imap.gmail.com",
+    provider: { name: "Gmail" },
+  })
   expect(
     await findServer("a@example.com", dns({ mx: mx("notgoogle.com") }))
   ).toEqual({ found: "nothing" })
@@ -33,16 +37,30 @@ test("Microsoft is told apart before a password is asked for", async () => {
   ).toEqual({ found: "microsoft" })
 })
 
-test("a domain's own record is used on the encrypted port alone", async () => {
-  const at = (port: number) =>
-    dns({ srv: () => Promise.resolve([{ name: "Mail.example.com", port }]) })
-  expect(await findServer("a@example.com", at(993))).toEqual({
-    found: "server",
-    host: "mail.example.com",
+test("a domain's own record comes before a guess, by its priority", async () => {
+  const record = (name: string, port: number, priority: number) => ({
+    name,
+    port,
+    priority,
   })
-  expect(await findServer("a@example.com", at(143))).toEqual({
-    found: "nothing",
-  })
+  const at = (...records: ReturnType<typeof record>[]) =>
+    dns({
+      srv: () => Promise.resolve(records),
+      mx: mx("in1-smtp.messagingengine.com"),
+    })
+  expect(
+    await findServer(
+      "a@example.com",
+      at(record("b.example.com", 993, 20), record("Mail.example.com.", 993, 10))
+    )
+  ).toEqual({ found: "suggestion", host: "mail.example.com", provider: null })
+  expect(
+    await findServer("a@example.com", at(record("imap.imado.cloud", 993, 1)))
+  ).toMatchObject({ provider: { name: "imado" } })
+  // Port 143 starts unencrypted, so it is passed over.
+  expect(
+    await findServer("a@example.com", at(record("mail.example.com", 143, 1)))
+  ).toMatchObject({ host: "imap.fastmail.com" })
 })
 
 test("a server name is a name, not a path or an address", () => {

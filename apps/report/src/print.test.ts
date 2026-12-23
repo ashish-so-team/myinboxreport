@@ -17,6 +17,8 @@ test("an empty mailbox prints, and says what it can't count", () => {
   expect(text).toContain("names no Sent folder")
   expect(text).toContain("2 could not be read")
   expect(text).toContain("Nobody.")
+  expect(text).toMatch(/Monday\s+0/)
+  expect(text).toMatch(/2026-12\s+0/)
 })
 
 test("times and sizes read as a person would say them", () => {
