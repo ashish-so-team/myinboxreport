@@ -14,6 +14,7 @@ they have. Prefer the boring, verifiable option.
 | You need                                          | Read                                                |
 | ------------------------------------------------- | --------------------------------------------------- |
 | The design, the decisions, the threat model, the order of PRs | [docs/architecture.md](./docs/architecture.md) |
+| What is being built now: the IMAP report, and what it reads and keeps | [docs/imap-first.md](./docs/imap-first.md) |
 
 ## How we work
 

@@ -3,6 +3,10 @@
 **Open** · written 2026-10-07 · the first commit of the rebuild, reviewed
 before any code follows.
 
+> **Changed 2026-12-23.** IMAP comes first, through a program on the
+> person's own computer: [imap-first.md](./imap-first.md). It replaces D5's
+> order and the first rows of §9. The rest stands.
+
 ## 1. What this delivers
 
 A person opens myinboxreport.com, connects a mailbox, and asks it questions —
