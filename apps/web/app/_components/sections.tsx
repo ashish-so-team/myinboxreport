@@ -167,9 +167,9 @@ export function BuiltInTheOpen() {
           along the way, published so anyone can run it on their own mail.
         </p>
         <p>
-          It is being rebuilt from scratch right now: Gmail first, then JMAP
-          providers such as Fastmail, then IMAP through a small bridge on your
-          own machine. The{" "}
+          It is being rebuilt from scratch right now. The first piece is a small
+          program you run on your own computer: it reads a mailbox over IMAP and
+          reports on it. The database and the agent come after. The{" "}
           <a
             href={site.roadmap}
             className="text-primary-accent underline underline-offset-4"
