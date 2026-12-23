@@ -10,7 +10,7 @@ export const site = {
     "An AI agent turns your Gmail into a private analytics database, designed around what you want to track, parsed by your own model, stored only in your browser.",
   repo: "https://github.com/ashish-so-team/myinboxreport",
   roadmap:
-    "https://github.com/ashish-so-team/myinboxreport/blob/main/ROADMAP.md",
+    "https://github.com/ashish-so-team/myinboxreport/blob/main/docs/imap-first.md",
   license: "https://github.com/ashish-so-team/myinboxreport/blob/main/LICENSE",
 } as const
 
